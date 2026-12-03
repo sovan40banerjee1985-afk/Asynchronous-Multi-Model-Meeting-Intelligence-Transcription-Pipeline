@@ -1,0 +1,75 @@
+             Audio / Video Upload
+                      │
+                      ▼
+             ┌─────────────────┐
+             │ Validate file   │
+             │ size + extension│
+             └────────┬────────┘
+                      │
+                      ▼
+                Extract audio
+                      │
+                      ▼
+             ┌─────────────────┐
+             │     Whisper     │
+             │  speech → text  │
+             └────────┬────────┘
+                      │
+                      ▼
+                Transcript
+                      │
+                      ▼
+             ┌─────────────────┐
+             │   Diarization   │
+             │  Who spoke when │
+             └────────┬────────┘
+                      │
+                      ▼
+             Speaker segments
+                      │
+                      ▼
+             ┌─────────────────┐
+             │ Voice embeddings│
+             │ compare voices  │
+             └────────┬────────┘
+                      │
+                      ▼
+            Named/identified speakers
+                      │
+                      ▼
+             ┌─────────────────┐
+             │      Llama      │
+             │ summarize/analyze│
+             └────────┬────────┘
+                      │
+                      ▼
+                  Final result
+
+
+
+46. Why "single GPU worker"?
+This is one of the important architectural ideas.
+
+You have:
+
+threading.Thread(
+    target=_worker,
+    ...
+)
+
+only starting one worker.
+
+Therefore:
+
+Job A ──┐
+Job B ──┤
+Job C ──┤──> ONE worker ──> GPU
+Job D ──┘
+
+rather than:
+
+Job A ──> GPU
+Job B ──> GPU
+Job C ──> GPU
+
+This prevents multiple AI jobs from simultaneously fighting over GPU memory.

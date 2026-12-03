@@ -1,0 +1,28 @@
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Metrics and worker-health are for the internal network only.
+	@internal path /metrics
+	respond @internal 404
+
+	# Hard upload cap at the edge (the app enforces the same limit on bytes received).
+	request_body {
+		max_size 2600MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy api:8000 {
+		flush_interval -1          # do not buffer Server-Sent Events
+		# Never pass through client-supplied forwarding headers: replace them with what Caddy observed.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			response_header_timeout 0
+			read_timeout 0
+		}
+	}
+}

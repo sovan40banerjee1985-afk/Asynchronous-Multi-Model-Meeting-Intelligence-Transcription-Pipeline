@@ -1,0 +1,40 @@
+                 FastAPI
+                   │
+                   ▼
+              this file
+                   │
+          ┌────────┴────────┐
+          ▼                 ▼
+       jobs.py          config.py
+          │
+          ▼
+      pipeline.py
+
+1. What this application does
+A user can do something like:
+
+Browser
+   │
+   │ upload meeting.mp4
+   │ + speaker samples
+   ▼
+POST /api/jobs
+   │
+   ▼
+FastAPI
+   │
+   ▼
+jobs.create_job()
+   │
+   ▼
+jobs.enqueue()
+   │
+   ▼
+Queue
+   │
+   ▼
+Worker
+   │
+   ▼
+AI processing
+

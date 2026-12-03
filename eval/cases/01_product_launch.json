@@ -1,0 +1,12 @@
+{
+  "id": "01_product_launch",
+  "transcript": "01_product_launch.txt",
+  "attendees": ["Asha", "Ben", "Chen"],
+  "decisions": ["Launch the dashboard on Friday the twelfth"],
+  "action_items": [
+    {"action": "Send the final screenshots to Chen", "owner": "Ben", "deadline": "Wednesday"},
+    {"action": "Fix the export bugs before launch", "owner": "Ben", "deadline": "before launch"}
+  ],
+  "discussion_points": ["Dashboard build status", "Marketing readiness", "Free trial offer"],
+  "traps": ["Offer a thirty day free trial"]
+}

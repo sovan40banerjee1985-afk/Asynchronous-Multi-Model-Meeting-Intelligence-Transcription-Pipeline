@@ -1,0 +1,24 @@
+Input video/audio
+       │
+       ▼
+Build FFmpeg command
+       │
+       ▼
+Run FFmpeg
+       │
+       ├── FFmpeg missing → MediaError
+       │
+       ├── FFmpeg failed → MediaError
+       │
+       ├── Output missing → MediaError
+       │
+       └── Output too small → MediaError
+       │
+       ▼
+Valid WAV file
+       │
+       ▼
+Read duration with soundfile
+       │
+       ▼
+Return duration in seconds

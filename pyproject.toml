@@ -1,0 +1,43 @@
+[project]
+name = "mom-app"
+version = "2.0.0"
+description = "Meeting minutes from recordings: diarization, transcription, speaker naming, LLM minutes."
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["app", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "C4", "PL", "RUF"]
+ignore = [
+  "E501",                                                    # the formatter wraps code; it cannot wrap comments/strings
+  "PLR0913", "PLR2004", "PLR0912", "PLR0915", "PLR0911",     # complexity thresholds: judged in review
+  "PLC0415",                                                 # lazy imports are deliberate: the API must never import torch
+  "RUF001", "RUF002", "RUF003",                              # typographic characters in user-facing text are intentional
+  "S101",
+  "B008",                                                    # FastAPI Depends() in defaults
+  "RUF012",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "PLR"]
+"app/worker/tasks.py" = ["PLW0603"]   # process-wide lazy singleton for the model-holding runner
+"alembic/*" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+exclude = ["alembic/"]
+
+[[tool.mypy.overrides]]
+module = ["app.infra.ml.*", "app.worker.*"]
+disallow_untyped_calls = false
+disallow_any_generics = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,5 @@
+[00:00-00:20] Gita: Let's use this session to brainstorm onboarding improvements. Nothing needs to be decided today.
+[00:20-00:45] Hugo: Users drop off at the profile step. Maybe we could shorten the form, or maybe add a progress bar.
+[00:45-01:05] Gita: Both are ideas. I've seen competitors use social sign in too. [low confidence]
+[01:05-01:30] Hugo: We would need data first. Someone should look at the funnel numbers sometime, but I'm not volunteering yet.
+[01:30-01:50] Gita: Fair. Let's park this and come back when we have numbers. Thanks all.

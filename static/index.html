@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meeting Minutes</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Meeting Minutes</h1>
+  <div id="whoami" class="who" hidden>
+    <span id="who-text"></span>
+    <button id="logout" class="link">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ signed out ============ -->
+  <section id="auth" class="card narrow" hidden>
+    <div class="tabs" role="tablist">
+      <button id="tab-login" class="tab active" role="tab">Sign in</button>
+      <button id="tab-register" class="tab" role="tab" hidden>Create organisation</button>
+    </div>
+    <form id="form-login" autocomplete="on">
+      <label>Email <input type="email" id="login-email" required autocomplete="username"></label>
+      <label>Password <input type="password" id="login-password" required autocomplete="current-password"></label>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+    <form id="form-register" hidden autocomplete="on">
+      <label>Organisation name <input id="reg-tenant" required minlength="2" maxlength="200"></label>
+      <label>Email <input type="email" id="reg-email" required autocomplete="username"></label>
+      <label>Password <input type="password" id="reg-password" required minlength="10" autocomplete="new-password">
+        <small>At least 10 characters, with upper and lower case letters and a digit.</small></label>
+      <button class="primary" type="submit">Create and sign in</button>
+    </form>
+    <p id="auth-error" class="error" role="alert" hidden></p>
+  </section>
+
+  <!-- ============ signed in ============ -->
+  <div id="app" class="layout" hidden>
+    <aside class="card">
+      <div class="row between">
+        <h2>Meetings</h2>
+        <button id="new-job" class="primary small">New</button>
+      </div>
+      <ul id="job-list" class="joblist"></ul>
+      <p id="job-list-empty" class="muted" hidden>No meetings yet.</p>
+    </aside>
+
+    <div class="content">
+      <!-- new meeting -->
+      <section id="view-new" class="card">
+        <h2>New meeting</h2>
+        <form id="form-new">
+          <label>Recording (audio or video) <input type="file" id="video" required
+            accept=".mp4,.m4v,.mov,.m4a,.mkv,.webm,.avi,.mp3,.wav,.flac,.ogg,.oga,.aac"></label>
+          <div class="grid2">
+            <label>Title <input id="title" maxlength="200" placeholder="Weekly sync"></label>
+            <label>Date <input id="date" maxlength="40" placeholder="2026-11-19"></label>
+            <label>Location <input id="location" maxlength="200"></label>
+            <label>Number of speakers <input id="num-speakers" type="number" min="1" max="20" placeholder="auto"></label>
+          </div>
+
+          <fieldset>
+            <legend>Name the speakers (optional)</legend>
+            <p class="muted">Add a 5–60 second clip of each person speaking alone. Their voice is compared with the recording and the clip is deleted afterwards.</p>
+            <div id="samples"></div>
+            <button type="button" id="add-sample" class="secondary small">Add a voice sample</button>
+          </fieldset>
+
+          <fieldset class="consent">
+            <legend>Consent</legend>
+            <label class="check"><input type="checkbox" id="consent-recording">
+              <span>I am entitled to process this recording, and the people in it were told it would be recorded and processed by this service.</span></label>
+            <label class="check" id="consent-voice-row" hidden><input type="checkbox" id="consent-voice">
+              <span>Each person whose voice sample I upload agreed to its use for identifying them in this recording. I understand voice samples are biometric data.</span></label>
+          </fieldset>
+
+          <p class="muted" id="retention-note"></p>
+          <button class="primary" type="submit" id="submit-new">Upload and process</button>
+          <progress id="upload-progress" max="1" value="0" hidden></progress>
+        </form>
+        <p id="new-error" class="error" role="alert" hidden></p>
+      </section>
+
+      <!-- job -->
+      <section id="view-job" class="card" hidden>
+        <div class="row between">
+          <h2 id="job-title">Meeting</h2>
+          <div class="row gap">
+            <button id="cancel-job" class="secondary small" hidden>Cancel</button>
+            <button id="delete-job" class="danger small" hidden>Delete now</button>
+          </div>
+        </div>
+        <p id="job-meta" class="muted"></p>
+
+        <div id="progress-box">
+          <div class="bar"><div id="bar-fill"></div></div>
+          <p id="stage-label" class="muted" aria-live="polite"></p>
+        </div>
+        <p id="job-error" class="error" role="alert" hidden></p>
+        <p id="conn-note" class="muted" hidden></p>
+
+        <div id="results" hidden>
+          <div class="row gap wrap">
+            <button id="dl-minutes" class="secondary small">Download minutes (.md)</button>
+            <button id="dl-transcript" class="secondary small">Download transcript (.txt)</button>
+          </div>
+          <div id="notes-box" class="notice" hidden>
+            <strong>Please review before sharing.</strong> Automatic checks against the transcript flagged:
+            <ul id="notes-list"></ul>
+          </div>
+          <h3>Summary</h3><p id="r-summary"></p>
+          <h3>Attendees</h3><ul id="r-attendees"></ul>
+          <h3>Discussion points</h3><ul id="r-discussion"></ul>
+          <h3>Decisions</h3><ul id="r-decisions"></ul>
+          <h3>Action items</h3>
+          <div class="scroll"><table id="r-actions"><thead><tr><th>Action</th><th>Owner</th><th>Deadline</th></tr></thead><tbody></tbody></table></div>
+          <details><summary>Speaker matching</summary><div class="scroll"><table id="r-speakers"><thead><tr><th>Detected</th><th>Named as</th><th>Similarity</th><th>Margin</th><th>Result</th></tr></thead><tbody></tbody></table></div></details>
+          <details><summary>Run quality</summary><dl id="r-quality" class="kv"></dl></details>
+        </div>
+
+        <div id="transcript-box" hidden>
+          <h3>Transcript</h3>
+          <pre id="r-transcript"></pre>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

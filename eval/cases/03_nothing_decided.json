@@ -1,0 +1,9 @@
+{
+  "id": "03_nothing_decided",
+  "transcript": "03_nothing_decided.txt",
+  "attendees": ["Gita", "Hugo"],
+  "decisions": [],
+  "action_items": [],
+  "discussion_points": ["Drop-off at the profile step", "Ideas: shorter form, progress bar, social sign in"],
+  "traps": ["Shorten the profile form", "Add a progress bar to onboarding", "Add social sign in", "Hugo will analyze the funnel numbers"]
+}

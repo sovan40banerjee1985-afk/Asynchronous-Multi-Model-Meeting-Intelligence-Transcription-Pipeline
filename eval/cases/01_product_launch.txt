@@ -1,0 +1,10 @@
+[00:00-00:12] Asha: Okay, let's get started. The main topic today is the dashboard launch. Ben, where are we on the build?
+[00:12-00:30] Ben: The build is stable. We still have two open bugs in the export feature, but nothing blocking.
+[00:30-00:48] Asha: Good. I'd like to launch on Friday the twelfth. Chen, can marketing be ready by then?
+[00:48-01:05] Chen: Marketing can be ready. I need the final screenshots by Wednesday though.
+[01:05-01:20] Ben: I'll send the screenshots to Chen by Wednesday.
+[01:20-01:40] Asha: Great, so we're launching Friday the twelfth. That's decided.
+[01:40-02:00] Chen: One thing, should we offer a free trial? I think thirty days could work, but we haven't discussed pricing yet.
+[02:00-02:20] Asha: Let's not decide on the trial today. We'll revisit it next week once finance weighs in.
+[02:20-02:40] Ben: I can also look into the export bugs and fix them before launch.
+[02:40-03:00] Asha: Yes please, Ben. No fixed date, just before launch. Anything else? No? Thanks everyone.

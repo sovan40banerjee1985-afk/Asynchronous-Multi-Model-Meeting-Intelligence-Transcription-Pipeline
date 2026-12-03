@@ -1,0 +1,19 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg util-linux
+      # the API/domain layers need no torch; the ML modules are import-lazy and covered by mypy ignores
+      - run: pip install -r requirements-api.txt pytest httpx fakeredis ruff mypy types-redis
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy app
+      - run: pytest -q
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: make test-js

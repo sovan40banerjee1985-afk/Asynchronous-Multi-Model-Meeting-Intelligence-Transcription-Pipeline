@@ -1,0 +1,3 @@
+apiVersion: 1
+providers:
+  - { name: mom, folder: Meeting Minutes, type: file, options: { path: /var/lib/grafana/dashboards } }

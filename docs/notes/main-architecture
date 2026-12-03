@@ -1,0 +1,86 @@
+                         Browser
+                            │
+              ┌─────────────┴─────────────┐
+              │                           │
+              │ POST /api/jobs            │ GET /api/jobs/id
+              │                           │
+              ▼                           ▼
+        ┌─────────────────────────────────────┐
+        │              FastAPI                │
+        │                                     │
+        │          THIS FILE                  │
+        └──────────────────┬──────────────────┘
+                           │
+                           ▼
+                    jobs.create_job()
+                           │
+                           ▼
+                       Job object
+                           │
+                           ▼
+                    jobs.enqueue()
+                           │
+                           ▼
+                     ┌──────────┐
+                     │   _Q     │
+                     └────┬─────┘
+                          │
+                          ▼
+                     _worker()
+                          │
+                          ▼
+                      process()
+                          │
+             ┌────────────┼─────────────┐
+             ▼            ▼             ▼
+          Extract      Diarize      Transcribe
+             │            │             │
+             └────────────┼─────────────┘
+                          ▼
+                   Identify speakers
+                          │
+                          ▼
+                    Build transcript
+                          │
+                          ▼
+                    Generate minutes
+                          │
+                          ▼
+                        DONE
+                          │
+                          ▼
+                   Browser receives
+                      final result
+
+
+File	            Responsibility
+FastAPI file ----- HTTP/API, uploads, downloads, frontend
+jobs.py	------ Queue, worker, job state, AI processing
+pipeline.py	----- Actual AI operations
+media.py ----- Audio/video extraction
+config.py ----- Configuration
+static/	Frontend
+
+Request Lifecycle
+
+1. Browser uploads video
+        ↓
+2. FastAPI validates it
+        ↓
+3. FastAPI saves it
+        ↓
+4. FastAPI creates Job
+        ↓
+5. FastAPI puts Job ID in queue
+        ↓
+6. Worker takes Job ID
+        ↓
+7. Worker runs process()
+        ↓
+8. AI generates transcript/minutes
+        ↓
+9. Job events are generated
+        ↓
+10. Browser receives events through SSE
+        ↓
+11. Browser downloads transcript/minutes

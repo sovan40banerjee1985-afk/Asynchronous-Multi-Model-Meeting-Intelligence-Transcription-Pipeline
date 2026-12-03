@@ -1,0 +1,8 @@
+[00:00-00:15] Dana: We need to pick a vendor for the payment integration. The options are Stripe or Adyen.
+[00:15-00:35] Eli: Stripe is faster to integrate. Adyen has lower fees at our volume but integration takes about six weeks.
+[00:35-00:50] Dana: I lean toward Adyen for the fees. Let's go with Adyen.
+[00:50-01:10] Farid: Wait, we have a hard deadline with the partner in four weeks. Adyen won't make that.
+[01:10-01:25] Dana: Right, that changes things. Okay, final decision: we go with Stripe for now and revisit Adyen next year.
+[01:25-01:45] Eli: I'll open the Stripe account and share the credentials with Farid by Monday.
+[01:45-02:05] Farid: And I'll draft the integration plan. I'll aim for the end of next week.
+[02:05-02:15] Dana: Perfect. Meeting adjourned.

@@ -1,0 +1,39 @@
+Absolutely. This file is essentially a job manager for a meeting-transcription application.
+
+At a high level, it does four things:
+
+Creates jobs for uploaded meetings.
+
+Puts jobs into a queue.
+
+Runs one GPU worker at a time to process each meeting.
+
+Deletes old completed/failed jobs periodically.
+
+Here’s the flow:
+
+User uploads meeting
+        ↓
+   create_job()
+        ↓
+     enqueue()
+        ↓
+   _Q (queue)
+        ↓
+   _worker()
+        ↓
+    process()
+        ↓
+ ┌─────────────────────┐
+ │ Extract audio       │
+ │ Detect speakers     │
+ │ Transcribe          │
+ │ Identify speakers   │
+ │ Build transcript    │
+ │ Generate minutes    │
+ └─────────────────────┘
+        ↓
+   done / error
+        ↓
+     _janitor()
+   deletes old jobs

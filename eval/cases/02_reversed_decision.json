@@ -1,0 +1,12 @@
+{
+  "id": "02_reversed_decision",
+  "transcript": "02_reversed_decision.txt",
+  "attendees": ["Dana", "Eli", "Farid"],
+  "decisions": ["Use Stripe for the payment integration for now and revisit Adyen next year"],
+  "action_items": [
+    {"action": "Open the Stripe account and share the credentials with Farid", "owner": "Eli", "deadline": "Monday"},
+    {"action": "Draft the integration plan", "owner": "Farid", "deadline": "end of next week"}
+  ],
+  "discussion_points": ["Vendor options for payments", "Partner deadline constraint"],
+  "traps": ["Go with Adyen for the payment integration"]
+}

@@ -1,0 +1,49 @@
+groups:
+  - name: mom
+    rules:
+      - alert: WorkerDown
+        expr: time() - mom_worker_last_heartbeat_timestamp_seconds > 120 or absent(mom_worker_last_heartbeat_timestamp_seconds)
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "No GPU worker heartbeat for 2 minutes. Queued meetings are not being processed." }
+      - alert: QueueBacklog
+        expr: mom_jobs{status="queued"} > 10
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "More than 10 meetings queued for 15 minutes." }
+      - alert: HighJobFailureRate
+        expr: >
+          100 * sum(increase(mom_jobs_finished_total{status="error"}[1h]))
+          / clamp_min(sum(increase(mom_jobs_finished_total[1h])), 1) > 20
+          and sum(increase(mom_jobs_finished_total[1h])) >= 5
+        for: 10m
+        labels: { severity: critical }
+        annotations: { summary: "More than 20% of jobs failed in the last hour." }
+      - alert: JobsBeingRecovered
+        expr: increase(mom_jobs_recovered_total{reason=~"worker_lost.*"}[30m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "Jobs were recovered after a worker crash (check OOM kills and node health)." }
+      - alert: GpuMemoryNearlyFull
+        expr: mom_gpu_memory_used_bytes / mom_gpu_memory_total_bytes > 0.95
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "GPU memory above 95%. CUDA out-of-memory retries are likely." }
+      - alert: SlowTranscription
+        expr: histogram_quantile(0.95, sum by (le) (rate(mom_transcription_realtime_factor_bucket[1h]))) > 1
+        for: 30m
+        labels: { severity: warning }
+        annotations: { summary: "p95 transcription is slower than real time." }
+      - alert: LlmOutputInvalid
+        expr: sum(increase(mom_llm_invalid_output_total{outcome="failed"}[1h])) > 2
+        labels: { severity: warning }
+        annotations: { summary: "The LLM repeatedly fails to produce valid minutes. Check the model/prompt." }
+      - alert: ApiErrors
+        expr: sum(rate(mom_http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(mom_http_request_duration_seconds_count[5m])) > 0.05
+        for: 10m
+        labels: { severity: critical }
+        annotations: { summary: "More than 5% of API responses are 5xx." }
+      - alert: ApiSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(mom_http_request_duration_seconds_bucket{route!="/api/jobs/{job_id}/events"}[5m]))) > 2
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "API p95 latency above 2 s." }

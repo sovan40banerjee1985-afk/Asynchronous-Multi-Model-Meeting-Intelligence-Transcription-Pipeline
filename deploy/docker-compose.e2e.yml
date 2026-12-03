@@ -1,0 +1,72 @@
+# End-to-end test stack: real PostgreSQL + Redis + API + Celery worker + models, on CPU, without TLS or a GPU.
+#
+#   export HF_TOKEN=hf_...      # accept the pyannote licences with this account first (diarization needs them)
+#   docker compose -f deploy/docker-compose.e2e.yml up -d --build
+#   python -m scripts.smoke_test --base-url http://localhost:8000 --audio some_speech.wav
+#   docker compose -f deploy/docker-compose.e2e.yml down -v
+#
+# Models are deliberately small so this runs on a laptop/CI runner. Expect slow processing (several minutes for a 1-2
+# minute recording) and weaker minutes than the production models: this proves the PLUMBING (queue, worker, database,
+# events, crash-safe state), not model quality (use scripts/evaluate_minutes.py for that).
+
+# this file helps to run the entire application for testing environment
+name: momE2E
+x-env: &env
+  ENV: dev                       # dev guards (public dev keys) are fine for a throw-away stack
+  DATABASE_URL: postgresql://mom:mom@postgres:5432/mom
+  REDIS_URL: redis://redis:6379/0
+  ALLOW_PUBLIC_REGISTRATION: "true"
+  LOG_JSON: "false"
+  DEVICE: cpu
+  HF_TOKEN: ${HF_TOKEN:-}
+  WHISPER_MODEL: ${E2E_WHISPER:-tiny.en}
+  LLM_ID: ${E2E_LLM:-Qwen/Qwen2.5-1.5B-Instruct}
+  LLM_4BIT: "false"
+  PRELOAD_MODELS: "false"
+  MAX_MEDIA_SECONDS: "600"
+  JOB_MAX_SECONDS: "3600"
+  STALE_JOB_SECONDS: ${E2E_STALE:-300}   # crash-recovery drill: E2E_STALE=60 makes it a ~2 minute test (heartbeat is every 20 s)
+
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: mom, POSTGRES_PASSWORD: mom, POSTGRES_DB: mom }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U mom"], interval: 5s, retries: 20 }
+  redis:
+    image: redis:7
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 20 }
+  migrate:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: api }
+    environment: *env
+    command: ["alembic", "upgrade", "head"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+  api:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: api }
+    environment: *env
+    ports: ["8000:8000"]
+    volumes: ["data:/data"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+  worker:                        # same image as production, CPU only
+    build: { context: .., dockerfile: deploy/Dockerfile, target: worker }
+    stop_grace_period: 2m        # as in production: `docker compose stop worker` is a GRACEFUL shutdown, `kill -s KILL` is a crash
+    environment: *env
+    volumes: ["data:/data", "hf_cache:/home/mom/.cache/huggingface"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+  maintenance:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: api }
+    environment: { <<: *env, WORKER_ROLE: maintenance }
+    volumes: ["data:/data"]
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "maintenance", "-c", "2", "--loglevel=INFO"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+  beat:
+    build: { context: .., dockerfile: deploy/Dockerfile, target: api }
+    environment: *env
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "-s", "/tmp/celerybeat-schedule"]
+    depends_on: { redis: { condition: service_healthy } }
+
+volumes: { data: {}, hf_cache: {} }
