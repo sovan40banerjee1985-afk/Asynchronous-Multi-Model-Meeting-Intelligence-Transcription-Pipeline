@@ -14,7 +14,7 @@ from dataclasses import (asdict, # Convert dataclass objects into dictionaries
                           field) # configure dataclass fields
 from typing import Any
 
-from app.domain.errors import MinutesValidationError # Custome exception for invalid minutes
+from app.domain.errors import MinutesValidationError # Custom exception for invalid minutes
 
 
 # Default values and validation limits used throughout this module.
@@ -44,9 +44,9 @@ class ActionItem:
 class Minutes:
     # overall meeting summary
     summary: str
-    # Tpocs discussed
+    # Topic discussed
     discussion_points: list[str] = field(default_factory=list)
-    # Decidion made
+    # Decision made
     decisions: list[str] = field(default_factory=list)
     # Tasks , owner and deadlines
     action_items: list[ActionItem] = field(default_factory=list)
@@ -80,7 +80,7 @@ class Minutes:
 # its job is to check whether the AI's output contains acceptable values
 # Validate and clean one text value.
 # Problem it solves: A field from the AI might contain an invalid value or excessive text
-def _text(v: Any, *, what: str) -> str:
+def _text(v: Any,what: str) -> str:
 
     # Reject values that should not be accepted as text.
     if isinstance(v, bool) or v is None or isinstance(v, (dict, list)):
@@ -224,9 +224,13 @@ def parse_minutes_json(raw: str) -> Minutes:
     return Minutes(
         summary=summary,
         discussion_points=_str_list(
-            data.get("discussion_points"), "discussion_points"
+            data.get("discussion_points"),
+            what="discussion_points",
         ),
-        decisions=_str_list(data.get("decisions"), "decisions"),
+        decisions=_str_list(
+            data.get("decisions"),
+            what="decisions",
+        ),
         action_items=items,
     )
 
@@ -328,7 +332,7 @@ def build_merge_prompt(notes: str) -> list[dict[str, str]]:
 
 
 # problem its solves:
-# when a meeting is divinding into chunks, the application may end up with multiple sets of notes
+# when a meeting is dividing into chunks, the application may end up with multiple sets of notes
 # Build the final prompt that asks the LLM to generate structured meeting minutes.
 def build_final_prompt(
     meta: Mapping[str, str],
@@ -413,7 +417,7 @@ def _cell(s: str) -> str:
 
 
 # Convert a Minutes object into a complete Markdown meeting document.
-# this is the fucntion that creates the final meeting report
+# this is the function that creates the final meeting report
 def render_markdown(
     m: Minutes,
     meta: Mapping[str, str],

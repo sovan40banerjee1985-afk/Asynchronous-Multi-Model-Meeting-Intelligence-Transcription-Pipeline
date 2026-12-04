@@ -68,7 +68,7 @@ def _ext(upload: UploadFile) -> str:
 # 2. A separate job-creation quota
 
 # this returns 202 ( Accepted ) cos finished is the diff thing
-# this is a standart pattern for asynchronous job-proceesing systems
+# this is a standard pattern for asynchronous job-processing systems
 
 # UploadFile ? -> FastAPI uses UploadFile for receiving uploaded files.
 
@@ -131,7 +131,7 @@ async def create_job(
     # Sample-file validation
     # this filters out empty file entries
     samples = [f for f in sample_files if f.filename]
-    # this enforce a one-to-one relationship between speaker names and sample files
+    # this enforces a one-to-one relationship between speaker names and sample files
     if len(samples) != len(form.sample_names):
         raise Unprocessable("Each voice sample needs exactly one speaker name")
     # this prevents excessive sample uploads
@@ -172,7 +172,7 @@ async def create_job(
     # this svc.reserve() -> is synchronous
     # the reservation likely handles
     # 1. User quota validation
-    # 2. Idemptency checking
+    # 2. Idempotence checking
     # 3. Job record creation
     # 4. Upload reservation
     # 5. Initial job status 
@@ -181,10 +181,10 @@ async def create_job(
     # this one for handling idempotent replay
     if res.replayed:
         # Original upload is still running
-        # this one prevents a retry from being treated as a ccompleted operation while the OG upload is still in progress
+        # this one prevents a retry from being treated as a completed operation while the OG upload is still in progress
         if res.job.status == JobStatus.UPLOADING.value:
             raise RequestInProgress()  # the first attempt is still uploading; the client should retry shortly
-        # Orginal job has progressed beyond uploading
+        # Original job has progressed beyond uploading
         # the system return the OG job
         response.status_code = 200
         # this one for knowing we are not creating new job but retrying the still processing one
@@ -217,7 +217,7 @@ async def create_job(
         # We calculated a hash before storage
         # Now we compare it against the hash of the stored file
         # if they differ the stored file is not identical to the content used for the idempotency fingerprint
-        # using this cos -> idempotency reiles on the the identity of the content
+        # using this cos -> idempotency reiles on the identity of the content
         # without verification the application could associate a job with a fingerprint that doesn't match the file actually saved
         if video_sha is not None and saved.sha256 != video_sha:  # what we stored is not what the key was bound to
             raise UploadIntegrityError("The recording changed while it was being received. Please upload it again.")
@@ -272,24 +272,24 @@ async def create_job(
     # abort creation and re-raise
     # it also catches cancellation-related exception, including asyncio.CancelledError in modern Python.
     # why ?
-    # imagine a user closes the brower halfway through uploading a 500 MB file the server may receive a cancellation or disconnect-related exception
+    # imagine a user closes the browser halfway through uploading a 500 MB file the server may receive a cancellation or disconnect-related exception
     # our cleanup code tries to remove the incomplete job
     except BaseException:  # includes CancelledError when the client disconnects mid-upload
         await run_in_threadpool(svc.abort_creation, job.id)
         # re-raise the OG exception
         # this is important cos cleanup should not silently convert cancellation into a successful request
-        # production idea: if cancellation occure, cleanup itself must be designed to finish reliably. The implementation of abort_creation() and how cancellation is handled arounf the thread-pool operation matter here
+        # production idea: if cancellation occur, cleanup itself must be designed to finish reliably. The implementation of abort_creation() and how cancellation is handled arounf the thread-pool operation matter here
         raise
 
     # --- finalize owns its own cleanup before the commit, and never deletes the job after it (see JobService.finalize)
 
     # Finalization
     # this is the transition from an uploaded recording to a finalized processing job
-    # before finalization commits, the job may still be considfered incomplete
+    # before finalization commits, the job may still be considered incomplete
     # after successful finalization, the job should remain available for processing
     await run_in_threadpool(svc.finalize, job.id, user=user, source_name=video_name, samples=sample_meta,
                             upload_bytes=total, media_seconds=info.duration, ip=ip)
-    # returing newly created job
+    # returning newly created job
     return JobCreated(job_id=job.id, status="queued")
 
 # Listing and retrieving jobs
@@ -322,7 +322,7 @@ def get_result(job_id: str, user: User = Depends(current_user), svc: JobService 
 # SSE allows the server to send updates to the client over a long-lived HTTP connection
 # this one like a getting a update from backend our frontend take [ queued , processing ]
 # instead of repeatedly asking updates
-# this one better then webSocket 
+# this one better then WebSocket
 
 # understand difference between SSE and WebSocket
 @router.get("/{job_id}/events")
@@ -333,13 +333,13 @@ async def job_events(job_id: str, request: Request, user: User = Depends(current
     sf = request.app.state.session_factory
     # two access paths
     # 1. Admin: no owner restriction , but still tenant-scoped
-    # 2. Regualr user: restricted to their own jobs
+    # 2. Regular user: restricted to their own jobs
     owner = None if user.role == "admin" else user.id
 
     async def snapshot() -> dict[str, object] | None:
         def q() -> dict[str, object] | None:
             # short-lived DB connection
-            # excellent way of resource managment
+            # excellent way of resource management
             with session_scope(sf) as s:  # short-lived: no DB connection is held while streaming
 
                 # the tenant restriction remains in place even for admins
@@ -354,7 +354,7 @@ async def job_events(job_id: str, request: Request, user: User = Depends(current
     # idle_timeout_s -> Limits inactivity
     # max_s -> maximum stream lifetime
 
-    # why hearthbeats ?
+    # why heartbeats ?
     # Reverse proxies and load balance may close connections that appear inactive
     # heartbeats help keep the connection alive and allow the cilent to detect a broken stream
     gen = stream_events(
@@ -368,8 +368,20 @@ async def job_events(job_id: str, request: Request, user: User = Depends(current
                              # X-Accel-Buffering: no -> tell Ngix not to buffer the response, allowing events to reach the client promptly
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
-# cancle a job
-# cancle != deleting
+
+
+@router.post("/{job_id}/retry", response_model=JobOut,status_code=202)
+def retry_job(
+        job_id: str,
+        user: User = Depends(current_user),
+        svc: JobService = Depends(get_job_service),
+        ip: str | None = Depends(get_client_ip),
+) -> JobOut:
+    """Retry a failed job when its retrained processing inputs are available."""
+    return svc.to_out(svc.retry(user,job_id,ip))
+
+# cancel a job
+# cancel != deleting
 # cancellation means:
 # 1. Stop or request stopping processing
 # 2. Preserve the job record
@@ -380,14 +392,14 @@ def cancel_job(job_id: str, user: User = Depends(current_user), svc: JobService 
                ip: str | None = Depends(get_client_ip)) -> JobOut:
     return svc.to_out(svc.cancel(user, job_id, ip))
 
-# this delete a finished meeting's data
+# this deletes a finished meeting's data
 # this one is the extra function we can call -> ahead of the retention deadline <-
-# That means users can request early deletion rather thean waiting for automatic retention cleanup
+# That means users can request early deletion rather then waiting for automatic retention cleanup
 # 204 -> The request succeeded and there is no response body
 
-# this is appropiate for successful deletion
-# deletion handles like deleting a thing ->
-# 1. orginal recordings
+# this is appropriate for successful deletion
+#  handles like deleting a thing ->
+# 1. original recordings
 # 2. Voice samples
 # 3. Transcripts
 # 4. Derived files

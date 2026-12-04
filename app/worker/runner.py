@@ -458,39 +458,47 @@ class JobRunner:
         # Normalized audio file created from the uploaded recording.
         wav = d / "meeting.wav"
 
-        # 1. Extract audio from the original recording and voice samples.
-        ctx.stage(Stage.EXTRACT, 0.02, "Extracting audio")
+        # 1. Prepare audio. On a manual retry, normalized WAV files are retained
+        # after the previous failure, so do not reopen the securely-deleted source.
+        ctx.stage(Stage.EXTRACT, 0.02, "Preparing audio")
 
+        sample_wavs: dict[str, Path] = {}
         with timed(Stage.EXTRACT):
-            duration = media.extract_audio(
-                d / spec.source_name,
-                wav,
-                limits,
-                max_seconds=cfg.max_media_seconds,
-            )
-
-            sample_wavs: dict[str, Path] = {}
-
-            # Convert each supplied speaker sample into WAV too.
-            for i, smp in enumerate(spec.samples):
-                out = d / f"sample_{i}.wav"
-
-                media.extract_audio(
-                    d / smp["file"],
-                    out,
+            if wav.is_file():
+                duration = media.wav_duration(wav)
+                for i, smp in enumerate(spec.samples):
+                    sample_wav = d / f"sample_{i}.wav"
+                    if not sample_wav.is_file():
+                        raise PermanentJobError(
+                            "A retained voice sample is missing; upload the recording again"
+                        )
+                    sample_wavs[smp["name"]] = sample_wav
+            else:
+                duration = media.extract_audio(
+                    d / spec.source_name,
+                    wav,
                     limits,
-                    max_seconds=cfg.max_sample_seconds,
+                    max_seconds=cfg.max_media_seconds,
                 )
 
-                # Map the person's supplied name to their extracted audio.
-                sample_wavs[smp["name"]] = out
+                # Convert each supplied speaker sample into WAV too.
+                for i, smp in enumerate(spec.samples):
+                    out = d / f"sample_{i}.wav"
+                    media.extract_audio(
+                        d / smp["file"],
+                        out,
+                        limits,
+                        max_seconds=cfg.max_sample_seconds,
+                    )
+                    sample_wavs[smp["name"]] = out
 
-        # Securely delete the original uploaded media after conversion.
-        for f in [
-            d / spec.source_name,
-            *(d / s["file"] for s in spec.samples),
-        ]:
-            secure_delete(f, cfg.secure_delete_passes)
+                # Securely delete originals only after successful conversion.
+                for f in [
+                    d / spec.source_name,
+                    *(d / smp["file"] for smp in spec.samples),
+                ]:
+                    secure_delete(f, cfg.secure_delete_passes)
+
 
         # 2. Diarization: detect who spoke and when.
         ctx.stage(Stage.DIARIZE, 0.08, "Detecting speakers")
@@ -858,12 +866,10 @@ class JobRunner:
                     now,
                     self.cfg,
                 ),
-                samples=[],
             )
 
-        # Remove working files.
-        self.res.storage.remove(spec.id)
-
+        # Keep normalized audio and sample WAVs until retention expiry so an
+        # authorized manual retry can resume without the original uploads.
         if ok:
             self.res.publisher.publish(
                 spec.id,

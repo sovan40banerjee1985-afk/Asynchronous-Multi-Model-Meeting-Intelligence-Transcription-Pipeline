@@ -45,7 +45,7 @@ TRANSITIONS: dict[S, frozenset[S]] = {
     S.DONE: frozenset(),
     # No transitions are allowed after successful completion.
 
-    S.ERROR: frozenset(),
+    S.ERROR: frozenset({S.QUEUED}),
     # No transitions are allowed after an error.
 
     S.CANCELLED: frozenset(),
@@ -61,7 +61,7 @@ def can_transition(src: S, dst: S) -> bool:
     # Return True if dst is among them; otherwise return False.
 
 
-# useless i guess
+# for checking the state
 def sources_for(dst: S) -> list[S]:
     """Find every status from which dst may legally be entered."""
 

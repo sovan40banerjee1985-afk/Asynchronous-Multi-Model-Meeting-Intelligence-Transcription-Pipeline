@@ -6,6 +6,7 @@
 
 They exist so that thresholds and prompts are chosen from measurements on human-verified data, not guessed.
 """
+from __future__ import annotations
 
 # Ai Evalution Module
 
@@ -37,8 +38,6 @@ It evaluates three components:
 The purpose is to select thresholds and prompts using measurements
 from human-verified data instead of guessing.
 """
-
-from __future__ import annotations
 
 import math
 import re

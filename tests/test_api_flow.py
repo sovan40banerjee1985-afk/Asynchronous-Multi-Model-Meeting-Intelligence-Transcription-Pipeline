@@ -168,6 +168,56 @@ def test_hostile_uploads_are_rejected_and_leave_nothing_behind(client, wav_bytes
     assert client.app_state.dispatcher.ids == []
 
 
+
+
+@needs_ffmpeg
+def test_failed_job_can_be_retried_when_input_is_retained(client, wav_bytes):
+    h = register(client, "retry@acme.com")
+    jid = upload(client, h, wav_bytes).json()["job_id"]
+    st = client.app_state
+
+    # Simulate a worker failure while retaining the uploaded input.
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        job.status = "error"
+        job.attempts = 1
+        job.max_attempts = 3
+        job.finished_at = datetime.now(UTC)
+        job.expires_at = datetime.now(UTC) + timedelta(hours=1)
+        job.error_message = "temporary model/cache failure"
+        s.commit()
+
+    response = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "queued"
+    assert st.dispatcher.ids == [jid, jid]
+
+    # A second retry cannot win because the job is no longer in ERROR.
+    again = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert again.status_code == 409
+    assert st.dispatcher.ids == [jid, jid]
+
+
+@needs_ffmpeg
+def test_failed_job_retry_rejects_missing_media(client, wav_bytes):
+    h = register(client, "retry-missing@acme.com")
+    jid = upload(client, h, wav_bytes).json()["job_id"]
+    st = client.app_state
+
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        job.status = "error"
+        job.attempts = 1
+        job.finished_at = datetime.now(UTC)
+        job.expires_at = datetime.now(UTC) + timedelta(hours=1)
+        s.commit()
+
+    st.storage.remove(jid)
+    response = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert response.status_code == 409
+    assert st.dispatcher.ids == [jid]
+
+
 @needs_ffmpeg
 def test_tenant_isolation_returns_404(client, wav_bytes):
     a = register(client, "a@acme.com", "Acme")

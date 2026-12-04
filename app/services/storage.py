@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import NamedTuple, Protocol
 
 from starlette.concurrency import run_in_threadpool
-
 from app.core.crypto import secure_delete, secure_rmtree
 from app.core.errors import PayloadTooLarge
 

@@ -734,6 +734,87 @@ class JobService:
     # ------------------------------------------------------------------
     # ACTIONS
     # ------------------------------------------------------------------
+    def retry(self, user: User, job_id: str, ip: str | None) -> Job:
+        """Requeue a failed job only when its required media artifacts remain available."""
+
+        # Reuse the normal tenant/owner-scoped lookup.
+        job = self.get(user, job_id)
+
+        if job.status != JobStatus.ERROR.value:
+            raise Conflict("Only failed jobs can be retried.")
+
+        if job.purged_at is not None:
+            raise Gone("This meeting's data was deleted.")
+
+        now = datetime.now(UTC)
+        if job.expires_at is not None and job.expires_at <= now:
+            raise Gone("This failed job has expired. Upload the recording again.")
+
+        if job.attempts >= job.max_attempts:
+            raise Conflict("The maximum processing attempts have been used.")
+
+        # The pipeline retains normalized audio after a failure so it can resume
+        # without requiring the already securely-deleted original recording.
+        job_dir = self.storage.path(job.id)
+        wav_path = job_dir / "meeting.wav"
+        source_path = job_dir / job.source_name
+
+        if not wav_path.is_file() and not source_path.is_file():
+            raise Conflict(
+                "The recording needed for retry is unavailable. Please upload it again."
+            )
+
+        # If normalized audio exists, all voice-sample WAVs must also exist.
+        # Otherwise, the original sample files must still be available.
+        for index, sample in enumerate(job.samples or []):
+            sample_wav = job_dir / f"sample_{index}.wav"
+            sample_source = job_dir / sample["file"]
+            if wav_path.is_file():
+                if not sample_wav.is_file():
+                    raise Conflict(
+                        "A required voice sample is unavailable. Please upload the recording and samples again."
+                    )
+            elif not sample_source.is_file():
+                raise Conflict(
+                    "A required voice sample is unavailable. Please upload the recording and samples again."
+                )
+
+        # This is a guarded ERROR -> QUEUED transition. The database WHERE
+        # condition prevents two concurrent retry requests from both winning.
+        moved = self.repo.transition(
+            job.id,
+            JobStatus.QUEUED,
+            from_=[JobStatus.ERROR],
+            stage=None,
+            stage_label="Queued",
+            progress=0.0,
+            error_message=None,
+            finished_at=None,
+            expires_at=None,
+            dispatched_at=None,
+            heartbeat_at=None,
+            worker_id=None,
+            cancel_requested=False,
+        )
+        if not moved:
+            self.s.rollback()
+            raise Conflict("This job changed state. Refresh it and try again.")
+
+        self.audit.log(
+            "job.retry_requested",
+            user=user,
+            resource=("job", job.id),
+            ip=ip,
+            detail={"previous_attempts": job.attempts},
+        )
+        self.s.commit()
+
+        # As with initial upload, a dispatch failure leaves the job QUEUED;
+        # the existing recovery sweep can dispatch it later.
+        self._dispatch(job.id)
+        self.s.refresh(job)
+        return job
+
     # this one for cancellation
     def cancel(self, user: User, job_id: str, ip: str | None) -> Job:
         """

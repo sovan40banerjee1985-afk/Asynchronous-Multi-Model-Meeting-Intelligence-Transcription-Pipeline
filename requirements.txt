@@ -6,3 +6,4 @@ bitsandbytes
 pyannote.audio>=3.3
 faster-whisper>=1.0.3
 soundfile
+av==18.1.0

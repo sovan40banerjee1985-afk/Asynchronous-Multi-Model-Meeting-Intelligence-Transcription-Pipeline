@@ -1,12 +1,13 @@
 import pytest
 
-from app.domain.entities import TERMINAL_STATUSES, JobStatus as S
+from app.domain.entities import JobStatus as S
 from app.domain.state_machine import TRANSITIONS, can_transition, legal_sources, sources_for
 
 
-def test_terminal_states_have_no_exits():
-    for t in TERMINAL_STATUSES:
-        assert TRANSITIONS[t] == frozenset()
+def test_done_and_cancelled_are_terminal_but_error_can_be_retried():
+    assert TRANSITIONS[S.DONE] == frozenset()
+    assert TRANSITIONS[S.CANCELLED] == frozenset()
+    assert TRANSITIONS[S.ERROR] == frozenset({S.QUEUED})
 
 
 def test_every_status_is_covered():
@@ -22,7 +23,7 @@ def test_guard_sources_for_each_terminal_target():
     assert sources_for(S.DONE) == [S.RUNNING]
     assert sources_for(S.ERROR) == [S.RUNNING]
     assert set(sources_for(S.CANCELLED)) == {S.QUEUED, S.RUNNING}
-    assert set(sources_for(S.QUEUED)) == {S.UPLOADING, S.RUNNING}
+    assert set(sources_for(S.QUEUED)) == {S.UPLOADING, S.RUNNING, S.ERROR}
     assert sources_for(S.RUNNING) == [S.QUEUED]
 
 

@@ -24,34 +24,22 @@ from app.domain.entities import Interval, Turn
 def merge_intervals(*intervals: Iterable[Interval]) -> list[Interval]:
     """Combine overlapping or touching intervals."""
 
+    valid = [
+        interval
+        for group in intervals
+        for interval in group
+        if interval[1] > interval[0]
+    ]
+
     out: list[Interval] = []
-    # Stores the final merged intervals.
 
-    for s, e in sorted(i for i in intervals if i[1] > i[0]):
-        # intervals: all supplied collections of intervals.
-        # i: one interval, such as (1, 5).
-        # i[1] > i[0]: discard invalid or zero-length intervals.
-        # sorted(): arrange intervals by their starting time.
-        # s: start time of the current interval.
-        # e: end time of the current interval.
-
+    for s, e in sorted(valid):
         if out and s <= out[-1][1]:
-            # out: check whether we already have a previous interval.
-            # out[-1]: access the last interval.
-            # s <= out[-1][1]: check whether the current interval
-            # overlaps or touches the previous interval.
-
             out[-1] = (out[-1][0], max(out[-1][1], e))
-            # Keep the previous start time and extend its end time
-            # to whichever is later: the previous end or current end.
-
         else:
             out.append((s, e))
-            # No overlap: add the current interval as a new interval.
 
     return out
-    # Return the merged intervals.
-
 
 # Removes specified time ranges from a base interval
 def subtract_intervals(base: Interval, remove: list[Interval]) -> list[Interval]:

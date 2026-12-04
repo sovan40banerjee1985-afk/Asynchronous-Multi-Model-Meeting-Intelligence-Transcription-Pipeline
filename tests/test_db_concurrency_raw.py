@@ -230,7 +230,7 @@ def test_a_finished_job_can_never_be_cancelled_or_revived(tmp_path):
     path = str(tmp_path / "k.db")
     init(path)
     c = connect(path)
-    for status in ("done", "error", "cancelled"):
+    for status in ("done", "cancelled"):
         jid = new_job(path, status)
         for target in (S.CANCELLED, S.DONE, S.ERROR, S.QUEUED, S.RUNNING):
             try:
