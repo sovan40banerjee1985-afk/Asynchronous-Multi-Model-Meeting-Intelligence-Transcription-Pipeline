@@ -47,6 +47,7 @@ import os
 import socket
 import threading
 import time
+import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,7 +58,6 @@ from typing import Any, Literal
 from sqlalchemy import update
 
 from app.core import metrics
-from app.core.crypto import secure_delete
 from app.core.logging import job_id_var
 from app.db.base import session_scope
 from app.db.models import Job
@@ -65,7 +65,7 @@ from app.db.repositories import JobRepository
 from app.domain import faithfulness
 from app.domain.entities import JobStatus, Segment, SpeakerMatch, Stage, Turn, Word
 from app.domain.errors import (
-    JobCancelled, JobSuperseded, JobTimeout, PermanentJobError, WorkerShuttingDown,
+    JobCancelled, JobSuperseded, JobTimeout, MediaError, PermanentJobError, WorkerShuttingDown,
 )
 from app.domain.minutes import Minutes
 from app.domain.overlap import overlap_regions
@@ -458,47 +458,60 @@ class JobRunner:
         # Normalized audio file created from the uploaded recording.
         wav = d / "meeting.wav"
 
-        # 1. Prepare audio. On a manual retry, normalized WAV files are retained
-        # after the previous failure, so do not reopen the securely-deleted source.
+        # 1. Prepare audio. Prefer normalized WAV files, but retain the original
+        # source as a fallback for interrupted or partially completed attempts.
         ctx.stage(Stage.EXTRACT, 0.02, "Preparing audio")
 
         sample_wavs: dict[str, Path] = {}
         with timed(Stage.EXTRACT):
+            source = d / spec.source_name
             if wav.is_file():
-                duration = media.wav_duration(wav)
-                for i, smp in enumerate(spec.samples):
-                    sample_wav = d / f"sample_{i}.wav"
-                    if not sample_wav.is_file():
+                try:
+                    duration = media.wav_duration(wav)
+                except (OSError, ValueError, wave.Error, MediaError):
+                    # A previous interrupted attempt may have left an unusable
+                    # normalized file. Rebuild it from the retained original.
+                    if not source.is_file():
                         raise PermanentJobError(
-                            "A retained voice sample is missing; upload the recording again"
+                            "The normalized audio is damaged and the original recording is unavailable; upload it again"
                         )
-                    sample_wavs[smp["name"]] = sample_wav
+                    wav.unlink(missing_ok=True)
+                    duration = media.extract_audio(
+                        source, wav, limits, max_seconds=cfg.max_media_seconds
+                    )
             else:
+                if not source.is_file():
+                    raise PermanentJobError(
+                        "The original recording is missing and no normalized audio is available; upload it again"
+                    )
                 duration = media.extract_audio(
-                    d / spec.source_name,
+                    source,
                     wav,
                     limits,
                     max_seconds=cfg.max_media_seconds,
                 )
 
-                # Convert each supplied speaker sample into WAV too.
-                for i, smp in enumerate(spec.samples):
-                    out = d / f"sample_{i}.wav"
+            # Build/rebuild every supplied speaker sample independently. This
+            # also handles a retry after only some sample conversions finished.
+            for i, smp in enumerate(spec.samples):
+                sample_wav = d / f"sample_{i}.wav"
+                sample_source = d / smp["file"]
+                if not sample_wav.is_file():
+                    if not sample_source.is_file():
+                        raise PermanentJobError(
+                            f"Voice sample '{smp['name']}' is missing; upload it again"
+                        )
                     media.extract_audio(
-                        d / smp["file"],
-                        out,
+                        sample_source,
+                        sample_wav,
                         limits,
                         max_seconds=cfg.max_sample_seconds,
                     )
-                    sample_wavs[smp["name"]] = out
+                sample_wavs[smp["name"]] = sample_wav
 
-                # Securely delete originals only after successful conversion.
-                for f in [
-                    d / spec.source_name,
-                    *(d / smp["file"] for smp in spec.samples),
-                ]:
-                    secure_delete(f, cfg.secure_delete_passes)
-
+            # Keep the original recording and speaker samples until the
+            # entire pipeline succeeds. _finish_ok removes the job directory;
+            # failures retain inputs for a safe retry until retention expiry.
 
         # 2. Diarization: detect who spoke and when.
         ctx.stage(Stage.DIARIZE, 0.08, "Detecting speakers")

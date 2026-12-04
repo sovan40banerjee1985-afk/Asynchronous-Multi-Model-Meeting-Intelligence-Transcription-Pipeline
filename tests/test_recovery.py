@@ -91,7 +91,7 @@ def test_repeated_crashes_stop_at_max_attempts_and_never_exceed_it(tmp_path, mon
     assert row.status == "error" and row.attempts == 3                          # exhausted: failed, not stuck, not looping
     assert "stopped responding" in row.error_message
     assert len(w.dispatcher.ids) == 2                                           # re-sent after crashes 1 and 2 only
-    assert not (tmp_path / "jobs" / jid).exists() and row.expires_at is not None
+    assert (tmp_path / "jobs" / jid / "meeting.wav").exists() and row.expires_at is not None
     assert (jid, "error") in w.published
 
 

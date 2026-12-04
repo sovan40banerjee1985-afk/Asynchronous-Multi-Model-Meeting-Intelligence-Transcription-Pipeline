@@ -126,7 +126,10 @@ def recover_jobs(
                     "responding repeatedly"
                 ),
             ):
-                storage.remove(job.id)
+                # Keep the job directory until retention expiry. The ERROR
+                # record remains visible to the owner, and preserving artifacts
+                # avoids destroying evidence/input needed for support or an
+                # explicitly authorized retry policy.
                 failed.append((job.id, "error"))
                 stats["failed"] += 1
 

@@ -764,17 +764,13 @@ class JobService:
                 "The recording needed for retry is unavailable. Please upload it again."
             )
 
-        # If normalized audio exists, all voice-sample WAVs must also exist.
-        # Otherwise, the original sample files must still be available.
+        # Each sample can be resumed from its normalized WAV or rebuilt from
+        # the retained original sample. Partial conversion must not make a
+        # recoverable job permanently unretryable.
         for index, sample in enumerate(job.samples or []):
             sample_wav = job_dir / f"sample_{index}.wav"
             sample_source = job_dir / sample["file"]
-            if wav_path.is_file():
-                if not sample_wav.is_file():
-                    raise Conflict(
-                        "A required voice sample is unavailable. Please upload the recording and samples again."
-                    )
-            elif not sample_source.is_file():
+            if not sample_wav.is_file() and not sample_source.is_file():
                 raise Conflict(
                     "A required voice sample is unavailable. Please upload the recording and samples again."
                 )
