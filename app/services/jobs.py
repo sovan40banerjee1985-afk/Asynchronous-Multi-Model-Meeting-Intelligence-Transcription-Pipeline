@@ -219,8 +219,8 @@ class JobService:
                 num_speakers=form.num_speakers,  # Expected number of speakers, if supplied.
                 max_attempts=self.cfg.job_max_attempts,  # Maximum processing attempts.
                 consent_recording=True,  # Recording consent was checked above.
-                consent_voice_samples=has_samples and form.voice_sample_consent,
-                # Record voice-sample consent only when samples exist and consent was given.
+                consent_voice_samples=form.voice_sample_consent,
+                # Record explicit consent for using voice samples and saved speaker profiles.
                 consent_at=now,  # Time at which consent was recorded.
                 consent_ip=ip,  # IP address associated with the consent.
                 upload_bytes=reserve_bytes,  # Reserve the expected upload size.

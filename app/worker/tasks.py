@@ -8,7 +8,13 @@ import os
 import socket
 import threading
 import time
+from pathlib import Path
 
+from app.core.crypto import secure_delete
+from app.db.models import User
+from app.infra import media
+from app.services.audit import AuditService
+from app.services.speakers import save_profile, model_fingerprint
 from celery.signals import worker_ready, worker_shutting_down
 
 from app.core import metrics
@@ -46,6 +52,80 @@ def process_job(self, job_id: str) -> None:  # type: ignore[no-untyped-def]
     if outcome.status == "retry":
         raise self.retry(countdown=outcome.countdown, max_retries=None)
 
+
+@celery_app.task(name="mom.register_speaker_profile", acks_late=True, ignore_result=True)
+def register_speaker_profile(
+    *,
+    sample_path: str,
+    user_id: str,
+    tenant_id: str,
+    name: str,
+) -> None:
+    r = get_resources()
+
+    workdir = (r.settings.data_dir / "speaker-profile-tmp").resolve()
+    raw = Path(sample_path).resolve()
+    wav = workdir / f"{raw.stem}-processed.wav"
+
+    # Only accept files inside the dedicated temporary directory.
+    if raw.parent != workdir or not raw.is_file():
+        raise ValueError("Invalid speaker sample path")
+
+    try:
+        limits = media.MediaLimits.from_settings(r.settings)
+
+        info = media.probe(
+            raw,
+            limits,
+            max_seconds=r.settings.max_sample_seconds,
+            min_seconds=r.settings.min_sample_seconds,
+        )
+
+        if not info.audio_streams or not info.duration:
+            raise ValueError("Voice sample must contain audio")
+
+        seconds = media.extract_audio(
+            raw,
+            wav,
+            limits,
+            max_seconds=r.settings.max_sample_seconds,
+        )
+
+        # Reuse the worker's existing model registry.
+        vector = _get_runner().ml.embedder().embed_crop(
+            wav,
+            0.0,
+            min(seconds, 45.0),
+        )
+
+        with r.session_factory() as db:
+            user = db.get(User, user_id)
+
+            if user is None or user.tenant_id != tenant_id:
+                raise ValueError("Speaker profile owner not found")
+
+            result = save_profile(
+                db,
+                user,
+                r.cipher,
+                name=name,
+                embedding=vector,
+                sample_seconds=seconds,
+                fingerprint=model_fingerprint(r.settings),
+            )
+
+            AuditService(db).log(
+                "speaker_profile.create",
+                user=user,
+                resource=("speaker_profile", result["id"]),
+                detail={"sample_seconds": round(seconds, 2)},
+            )
+
+            db.commit()
+
+    finally:
+        secure_delete(raw, r.settings.secure_delete_passes)
+        secure_delete(wav, r.settings.secure_delete_passes)
 
 @celery_app.task(name="mom.recover_jobs", ignore_result=True)
 def recover_jobs_task() -> dict[str, int]:

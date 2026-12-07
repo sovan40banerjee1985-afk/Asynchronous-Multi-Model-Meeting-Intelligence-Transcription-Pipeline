@@ -183,7 +183,8 @@ class BodyLimitMiddleware:
         *,
         upload_path: str,
         upload_limit: int,
-        default_limit: int = 1 << 20
+        default_limit: int = 1 << 20,
+        upload_limits: dict[str, int] | None = None,
     ) -> None:
 
         # app is the actual FastAPI application.
@@ -201,6 +202,7 @@ class BodyLimitMiddleware:
         #
         # 1 << 20 means 2^20 = 1,048,576 bytes (1 MiB).
         self.default_limit = default_limit
+        self.upload_limits = dict(upload_limits or {})
 
     # -----------------------------------------------------
     # 5. PROCESS AN INCOMING REQUEST
@@ -234,10 +236,9 @@ class BodyLimitMiddleware:
 
         # Meeting uploads get the larger upload limit.
         # Other applicable endpoints get the smaller default limit.
-        limit = (
-            self.upload_limit
-            if scope["path"] == self.upload_path
-            else self.default_limit
+        limit = self.upload_limits.get(
+            scope["path"],
+            self.upload_limit if scope["path"] == self.upload_path else self.default_limit,
         )
 
         # -------------------------------------------------

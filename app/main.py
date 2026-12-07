@@ -39,7 +39,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 # Import API routers. Each router groups related endpoints.
-from app.api.routes import admin, auth, health, jobs
+from app.api.routes import admin, auth, health, jobs, speakers
 
 from app.core.config import Settings, get_settings
 from app.core.crypto import FieldCipher
@@ -135,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Store configuration and dependencies on app.state.
     app.state.settings = settings
+    # Lazy registry: the speaker embedding model is loaded only when a profile is registered.
 
     # Parse configured trusted proxy networks.
     app.state.trusted_networks = parse_networks(
@@ -185,6 +186,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         BodyLimitMiddleware,
         upload_path="/api/jobs",
         upload_limit=settings.max_request_mb * (1 << 20) + (1 << 20),
+        upload_limits={
+            "/api/speakers": settings.max_sample_mb * (1 << 20) + (1 << 20),
+        },
     )
 
     # Application-level middleware:
@@ -222,6 +226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         auth.router,
         admin.router,
         jobs.router,
+        speakers.router,
     ):
         app.include_router(r)
 

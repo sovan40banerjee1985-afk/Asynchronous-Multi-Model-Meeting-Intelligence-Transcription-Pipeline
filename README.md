@@ -16,6 +16,69 @@ hardened media handling, encrypted storage, observability and a sturdier AI pipe
  Prometheus ◀── API :8000/metrics, worker :9101 ──▶ Grafana, Alertmanager.  Sentry + OpenTelemetry optional.
 ```
 
+## Demo
+
+This repository is demonstrated locally; no public deployment is required.
+
+- **Recorded walkthrough:** _Add your demo video link here._
+- **Screenshots:** add images under `docs/screenshots/` and link them here.
+  - `upload.png` — recording upload
+  - `processing.png` — job progress
+  - `transcript.png` — speaker-labelled transcript
+  - `minutes.png` — generated meeting minutes
+
+The video should show the complete flow: sign in, upload a short recording, follow job progress, and inspect the transcript and structured minutes. Use a sample recording that you have permission to share.
+
+## Example output
+
+The following is an illustrative shape of the generated result, not a benchmark or a claim about a particular recording. Replace it with a real, anonymised result from your demo when available.
+
+```json
+{
+  "summary": "The team agreed to prepare the next release candidate.",
+  "attendees": ["Speaker 1", "Speaker 2"],
+  "discussion_points": [
+    "Release readiness",
+    "Outstanding testing work"
+  ],
+  "decisions": [
+    "Run the regression suite before release"
+  ],
+  "action_items": [
+    {
+      "task": "Complete regression testing",
+      "owner": "Speaker 2",
+      "deadline": null
+    }
+  ]
+}
+```
+
+## Request lifecycle
+
+```text
+Browser
+  │ upload recording
+  ▼
+FastAPI ── validate/authenticate ── persist job and media metadata
+  │
+  ▼
+PostgreSQL job state ── enqueue task ── Redis/Celery
+                                      │
+                                      ▼
+                               Worker claims job
+                                      │
+                 ffmpeg → diarization → ASR → voice matching → LLM
+                                      │
+                                      ▼
+                         persist transcript and minutes
+                                      │
+                    Redis Streams → SSE progress updates
+                                      │
+                                      ▼
+                              Browser shows result
+```
+
 ## What was added, and where
 
 | # | Requirement | Implementation |
@@ -154,6 +217,23 @@ See **[docs/EVIDENCE.md](docs/EVIDENCE.md)**: a claim-by-claim table (what was r
 written but still need *your* environment (FastAPI/SQLAlchemy/Celery stack, ruff, mypy), and the measurements that need
 your recordings and hardware, with blanks for your results rather than invented numbers.
 
+## Selected design decisions
+
+- **Celery for processing:** transcription and summarisation are long-running tasks, so they should not run inside an HTTP request or FastAPI background task.
+- **PostgreSQL for durable state:** job status, ownership, audit data and generated results survive API and worker restarts.
+- **Redis for queueing and progress:** Celery uses Redis for task dispatch, while Redis Streams supports ordered, resumable SSE progress events.
+- **Atomic job claiming and guarded state transitions:** database-side updates protect against workers or API requests racing to change the same job.
+- **Conservative speaker naming:** uncertain voice matches remain anonymous rather than assigning a potentially incorrect identity.
+
+
+The local verification completed during development covered API health/readiness, worker health,
+audio upload and processing, transcript/minutes generation, authentication, job retrieval,
+speaker registration/matching, cancellation, deletion, retention cleanup, invalid-media rejection,
+and persistence across an API restart. The following still need explicit end-to-end verification
+before being presented as tested: automatic retry after a real worker failure, cross-tenant
+isolation through the API, successful speaker-profile deletion, and duplicate Celery task execution.
+See `docs/EVIDENCE.md` for the reproducible evidence and environment-dependent checks.
+
 ## Known limitations / trade-offs
 
 * **Uploads are spooled to a temp directory** by the multipart parser before the endpoint runs (the size cap is enforced on bytes at the ASGI layer and at Caddy). For the same reason an idempotent *replay* still receives the whole body, and (only when a key is sent) the server hashes it once before recognising it as a replay.
@@ -171,3 +251,63 @@ Environment: `WHISPER_ID` → `WHISPER_MODEL` (faster-whisper model names), `JOB
 `MAX_UPLOAD_MB` unchanged. Start with `uvicorn app.main:create_app --factory`. All endpoints now require login and the
 minutes are structured JSON (markdown is rendered on download). Your original design notes are kept in `docs/notes/`.
 The v1 default `LLM_ID` had a typo (`modeleta-llama/…`); it is fixed.
+
+
+## Persistent speaker profiles
+
+MOM can now retain a user's consented speaker voice embeddings between meetings.
+The original per-meeting `sample_names` / `sample_files` upload workflow remains
+supported and takes precedence over a saved profile with the same name.
+
+### Register a profile
+
+The authenticated user must explicitly confirm consent. Upload a clear voice
+sample (at least `MIN_SAMPLE_SECONDS`, at most `MAX_SAMPLE_SECONDS`):
+
+```bash
+curl -X POST http://localhost:8000/api/speakers \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "name=Tanmoy" \
+  -F "consent=true" \
+  -F "sample=@tanmoy_voice.wav"
+```
+
+Register another person the same way, for example `name=Gemini`. Registering
+the same name again for the same account replaces that profile's embedding.
+
+### List and delete profiles
+
+```bash
+curl http://localhost:8000/api/speakers \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -X DELETE http://localhost:8000/api/speakers/PROFILE_ID \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Use saved profiles in a meeting
+
+When creating a meeting, send `voice_sample_consent=true` to explicitly allow
+the worker to compare the meeting voices against the current user's saved
+profiles. You do not need to attach `sample_names` or `sample_files` again.
+If the consent field is false, persistent profiles are not loaded for that job.
+Unknown or low-confidence speakers remain anonymous.
+
+Names and embeddings are encrypted at rest using the configured
+`DATA_ENCRYPTION_KEYS`. Raw profile audio is written to a restricted temporary
+directory and deleted after embedding extraction. Profiles are scoped to both
+the authenticated user and tenant. Embeddings are only reused when their
+configured embedding-model fingerprint matches the worker's current model.
+For reliable production behavior, pin `EMBEDDING_REVISION` rather than using
+a moving `latest` model revision.
+
+### Database migration
+
+Apply the new Alembic revision before starting the updated API and worker:
+
+```bash
+alembic upgrade head
+```
+
+The new revision is `0003_persistent_speaker_profiles`. Existing jobs and
+per-meeting voice-sample behavior are unchanged.
