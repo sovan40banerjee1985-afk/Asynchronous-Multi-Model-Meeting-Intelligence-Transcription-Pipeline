@@ -285,6 +285,8 @@ class JobService:
     # 4. Records the upload completion in the audit log.
     # 5. Commits the database transaction
     # 6. Dispatches the job to Celery
+
+    # this one complete the job
     def finalize(
         self,
         job_id: str,
@@ -316,6 +318,8 @@ class JobService:
 
             # Calculate the user's previous 24-hour upload usage,
             # excluding this job's earlier reserved-byte entry.
+
+            # this for validating if user still have the uploading limits
             others = self.repo.uploaded_bytes_since(
                 user.id,
                 now - timedelta(hours=24),
@@ -403,6 +407,7 @@ class JobService:
     # cos the broker might have received the message even through our application didn't receive confirmation. Deleting the job could leave an already-dispatched task without its database record.
 
     # Sends the job to the background worker through the dispatcher
+    # sending a successfully committed MOM job to the background worker and updating its dispatch status
     def _dispatch(self, job_id: str) -> None:
         # Send the job to the background-task dispatcher.
         try:

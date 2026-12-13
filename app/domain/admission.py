@@ -99,10 +99,12 @@ def decide(i: AdmissionInputs) -> Denial | None:
 
 # Perform the final upload quota check once the actual upload size is known.
 # This is useful when the original request did not include Content-Length.
+
+# just for checking if user used all of it's daily quota
 def decide_actual_upload(
-    used_bytes_others_24h: int,
-    actual_bytes: int,
-    quota_bytes: int,
+    used_bytes_others_24h: int, # Previous 24-hours uploading usage, excluding the current job
+    actual_bytes: int, # Actual size of the current uploading recording and samples
+    quota_bytes: int, # Maximum permitted upload size within 24 hours
 ) -> Denial | None:
 
     # Reject if the actual upload size would exceed the quota.

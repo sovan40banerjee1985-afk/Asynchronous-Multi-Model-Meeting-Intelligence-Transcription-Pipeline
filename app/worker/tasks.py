@@ -46,7 +46,21 @@ def _get_runner():  # type: ignore[no-untyped-def]
     return _runner
 
 
-@celery_app.task(name="mom.process_job", bind=True, acks_late=True, ignore_result=True)
+# adding max_retries and backoff
+@celery_app.task(
+    name="mom.process_job",
+    bind=True,
+    acks_late=True,
+    ignore_result=True,
+    # autoretry_for=(
+    #     ProviderRateLimiterError,
+    #     ProviderTimeOutError
+    # ),
+    # retry_kwargs={"max_retries": 3},
+    # retry_backoff=5,
+    # retry_backoff_max=60,
+    # retry_jitter=True,
+)
 def process_job(self, job_id: str) -> None:  # type: ignore[no-untyped-def]
     outcome = _get_runner().run(job_id)
     if outcome.status == "retry":
@@ -124,6 +138,7 @@ def register_speaker_profile(
             db.commit()
 
     finally:
+        # deleting the raw nd wav file
         secure_delete(raw, r.settings.secure_delete_passes)
         secure_delete(wav, r.settings.secure_delete_passes)
 
@@ -168,68 +183,36 @@ def _health_loop(stop: threading.Event) -> None:
 
 @worker_ready.connect
 def _on_ready(**_: object) -> None:
-    def checkpoint(step: str) -> None:
-        print(
-            f"[WORKER-LIFECYCLE] {step}",
-            flush=True,
-        )
-
-    checkpoint("S0: worker_ready signal entered")
-
     try:
-        checkpoint("S1: get_settings starting")
         cfg = get_settings()
-        checkpoint("S2: get_settings completed")
 
-        print("[WORKER-LIFECYCLE] S3: setup_logging starting", flush=True)
 
         try:
             setup_logging(cfg.log_level, cfg.log_json, f"mom-worker-{ROLE}")
-            print("[WORKER-LIFECYCLE] S4: setup_logging completed", flush=True)
-            checkpoint("S4: setup_logging completed")
         except BaseException:
 
-            print("[WORKER-LIFECYCLE] ERROR inside setup_logging", flush=True)
             import traceback
             traceback.print_exc()
             raise
 
-        print("[WORKER-LIFECYCLE] S5: init_sentry starting", flush=True)
-        checkpoint("S5: init_sentry starting")
         init_sentry(cfg, worker=True)
-        checkpoint("S6: init_sentry completed")
-
-        checkpoint("S7: init_otel starting")
         init_otel(cfg, service_name=f"mom-worker-{ROLE}")
-        checkpoint("S8: init_otel completed")
         if ROLE == "gpu":
-            checkpoint("S9: metrics server starting")
             from prometheus_client import start_http_server
             start_http_server(cfg.worker_metrics_port)
-            checkpoint("S10: metrics server started")
 
             if cfg.preload_models:
 
-                checkpoint("S11: model runner initialization starting")
                 runner = _get_runner()
-                checkpoint("S12: model runner initialized")
 
-                checkpoint("S13: model preload starting")
                 runner.ml.preload()  # fail fast on bad model config; the self-test runs inside
-                checkpoint("S14: model preload completed")
-            else:
-                checkpoint(f"S9: GPU initialization skipped; ROLE={ROLE}")
 
-        checkpoint("S15: health thread starting")
         stop = threading.Event()
         threading.Thread(target=_health_loop, args=(stop,), daemon=True, name="worker-health").start()
-        checkpoint("S16: health thread started")
 
         log.info("worker ready", extra={"role": ROLE})
-        checkpoint("S17: worker_ready handler completed")
 
     except Exception:
-        checkpoint("ERROR: worker_ready initialization failed")
         import traceback
         traceback.print_exc()
         raise

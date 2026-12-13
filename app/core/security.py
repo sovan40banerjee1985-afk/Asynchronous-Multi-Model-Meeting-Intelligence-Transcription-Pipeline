@@ -26,8 +26,8 @@ _DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt(rounds=4))
 # this one prevents users from creating weak passeords
 # things that is looks:
 # 1. Minimum 10 characters
-# 2. Miximum 72 UTF-8 bytes
-# 3. Uppercase and lowercase latters
+# 2. Maximum 72 UTF-8 bytes
+# 3. Uppercase and lowercase letters
 # 4. Al least one digit
 def validate_password_strength(pw: str) -> str | None:
     if len(pw) < MIN_PASSWORD_CHARS:
@@ -74,9 +74,9 @@ def create_access_token(settings: Settings, *, user_id: str, tenant_id: str, rol
 # Verifies whether an incoming access token is valid
 # things it checks:
 # 1. Token signature
-# 2. Exxpiration
+# 2. Expiration
 # 3. Required claims
-# 4. Configured digning algo
+# 4. Configured dining algo
 # if failed return None | else return TokenClaims
 def decode_access_token(settings: Settings, token: str) -> TokenClaims | None:
     try:

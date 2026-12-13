@@ -45,7 +45,7 @@ def list_users(admin: User = Depends(require_admin), db: Session = Depends(get_d
 
 
 # This is Create user
-# this service should handle password hashing , tenant assignment , role validation dataabse persistence and audit logging
+# this service should handle password hashing , tenant assignment , role validation database persistence and audit logging
 # and never store password in plaintext
 @router.post("/users", response_model=UserOut, status_code=201)
                     # validates incoming JSON
@@ -53,7 +53,7 @@ def create_user(body: CreateUserRequest,
                  admin: User = Depends(require_admin),
                  # Handles user creation logic
                 svc: AuthService = Depends(get_auth_service),
-                # aptures the client's IP address
+                # captures the client's IP address
                   ip: str | None = Depends(get_client_ip)) -> UserOut:
     return UserOut.model_validate(svc.create_user(admin, email=body.email, password=body.password, role=body.role, ip=ip))
 
@@ -83,12 +83,13 @@ def get_tenant(admin: User = Depends(require_admin), db: Session = Depends(get_d
 # Update tenant retention
 # this changes how long completed meetings are retained before deleteion
 # this is data-retention policy
-# The service shouuld enforce valid retention limits and ensure deletion happens reliably. if secure deletion is promised, the implementation must account for backups and replicas aso other retained copies too
+# The service should enforce valid retention limits and ensure deletion happens reliably. if secure deletion is promised, the implementation must account for backups and replicas aso other retained copies too
 @router.patch("/tenant", response_model=TenantOut)
 def update_tenant(body: UpdateTenantRequest, admin: User = Depends(require_admin),
                   svc: AuthService = Depends(get_auth_service), ip: str | None = Depends(get_client_ip)) -> TenantOut:
     """Set how long finished meetings are kept before they are securely deleted."""
     return TenantOut.model_validate(svc.set_retention(admin, body.retention_hours, ip))
+
 
 # Audit log
 # this endpoint retrieves audit records

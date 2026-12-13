@@ -21,25 +21,31 @@ from pathlib import Path
 from typing import NamedTuple, Protocol
 
 from starlette.concurrency import run_in_threadpool
-from app.core.crypto import secure_delete, secure_rmtree
+
+# those two for deleting
+from app.core.crypto import (secure_delete, # this for individual file securely deleting
+                             secure_rmtree) # for deleting directory and contents
 from app.core.errors import PayloadTooLarge
 
 
 # Job IDs must be exactly 32 lowercase hexadecimal characters.
 # This prevents arbitrary path values from being used as job IDs.
+
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 
 # Read and write files in chunks of 1 MB.
 CHUNK = 1 << 20
 
 
+# Duck typing [ work like interface but u don't have to inherit it our python auto checker do the checking works ]
 class _Readable(Protocol):
     # Describes an object that supports asynchronous reading and seeking.
     async def read(self, size: int = -1) -> bytes: ...
 
     async def seek(self, offset: int) -> int: ...
 
-
+# this one for creating structured return type
+# NamedTuple <- fir returning two field  also immutable
 class SavedFile(NamedTuple):
     # Number of bytes saved to disk.
     size: int
@@ -48,6 +54,7 @@ class SavedFile(NamedTuple):
     sha256: str
 
 
+# take the object of required _Readable [ our interface type class obj ]
 async def hash_upload(upload: _Readable) -> str:
     """Calculate the SHA-256 hash of an uploaded file.
 
@@ -62,18 +69,22 @@ async def hash_upload(upload: _Readable) -> str:
     await upload.seek(0)
 
     # Read the upload in 1 MB chunks.
-    while chunk := await upload.read(CHUNK):
+    # good system design idea
+    # if reading and hashing raises the exception , the seek(0) is not executed
+    # better use the try and catch blocks [ production ]
+    try:
+        while chunk := await upload.read(CHUNK):
 
-        # Run CPU work outside the async event loop.
-        await run_in_threadpool(h.update, chunk)
-
-    # Rewind so another operation can read the upload.
-    await upload.seek(0)
+            # Run CPU work outside the async event loop.
+            await run_in_threadpool(h.update, chunk)
+    finally:
+        # Rewind so another operation can read the upload.
+        await upload.seek(0)
 
     # Return the hexadecimal hash string.
     return h.hexdigest()
 
-
+# this manages the total upload size allowed for a request
 class UploadBudget:
     """Aggregate byte budget across every file of one request."""
 
@@ -88,15 +99,18 @@ class UploadBudget:
     def consume(self, n: int) -> None:
 
         # Add the newly received bytes to the total.
+        # in production [ we can increment and check if used > limit both for earlier abandoned
         self.used += n
 
         # Reject the request if the aggregate limit is exceeded.
         if self.used > self.limit:
+            # Converts the byte limit into whole MiB using integer division.
             raise PayloadTooLarge(
                 f"Total upload exceeds {self.limit // (1 << 20)} MB"
             )
 
-
+# like application storage manager
+# main class for -> it groups together all filesystem operations associated with a meeting job
 class JobStorage:
 
     def __init__(self, root: Path, passes: int = 1) -> None:
@@ -107,6 +121,7 @@ class JobStorage:
         # Number of overwrite passes used by secure deletion.
         self.passes = passes
 
+    # this for returning path the filesystem path that's belongs to a job
     def path(self, job_id: str) -> Path:
 
         # Validate the job ID before using it in a filesystem path.
@@ -114,8 +129,10 @@ class JobStorage:
             raise ValueError("invalid job id")
 
         # Return the directory belonging to this job.
+        # path = "storage/jobs/" + job_id <- real one below we are doing backchodi
         return self.root / job_id
 
+    # this one creates the directory for a job
     def create(self, job_id: str) -> Path:
 
         # Get the validated job directory path.
@@ -126,9 +143,9 @@ class JobStorage:
         # exist_ok=False prevents silently reusing an existing directory.
         # mode=0o700 restricts access to the directory owner on POSIX.
         d.mkdir(
-            parents=True,
-            exist_ok=False,
-            mode=0o700,
+            parents=True, # if parent directories don't exist , create them
+            exist_ok=False, # if directories already exists raise error
+            mode=0o700, # Unix-style permission setting [ like read and write and Execute ]
         )
 
         return d
@@ -206,6 +223,7 @@ class JobStorage:
             # Preserve the original exception.
             raise
 
+    # this method deletes files inside a job directory while preserving file explicitly listed in keep.
     def purge_files(
         self,
         job_id: str,
@@ -226,12 +244,17 @@ class JobStorage:
         for p in d.iterdir():
 
             # Delete files and symlinks unless explicitly preserved.
+
+            # production -> this is not a guarantee secure erasure on SSDs
+            # copy-on0write filesystems , journaled filesystems , snapshots , backups or cloud-backed storage. Don't promise permanent destruction based solely on overwrite passes
+            # this is not recursively delete nested directories
             if (
                 p.name not in keep_set
                 and (p.is_file() or p.is_symlink())
             ):
                 secure_delete(p, self.passes)
 
+    # this removes an entire job directory
     def remove(self, job_id: str) -> None:
 
         # Securely remove the entire job directory.
@@ -240,6 +263,7 @@ class JobStorage:
             self.passes,
         )
 
+    # this one for returning the orphan dirs
     def orphan_dirs(self, known_ids: set[str]) -> list[Path]:
 
         # If the storage root doesn't exist, there are no orphan directories.
@@ -254,6 +278,7 @@ class JobStorage:
             if (
                 p.is_dir()
                 and _JOB_ID.fullmatch(p.name)
+            # this one Checks whether the directory name is absent from the database's known job IDs
                 and p.name not in known_ids
             )
         ]

@@ -282,6 +282,7 @@ class JobRepository:
 
         # SUM adds upload_bytes for matching jobs.
         # COALESCE returns 0 if the result would otherwise be NULL.
+        # this is SQLAlchemy code
         q = select(
             func.coalesce(func.sum(Job.upload_bytes), 0)
         ).where(
@@ -290,6 +291,7 @@ class JobRepository:
         )
 
         # Optionally exclude one job from the calculation.
+        # like exclude the current job size
         if exclude_job_id:
             q = q.where(Job.id != exclude_job_id)
 
@@ -378,7 +380,7 @@ class JobRepository:
         to: JobStatus,
         *,
         from_: Iterable[JobStatus] | None = None,
-        **values: Any,
+        **values: Any, # Additional database fields to update
     ) -> bool:
 
         # Ask the state machine which source statuses

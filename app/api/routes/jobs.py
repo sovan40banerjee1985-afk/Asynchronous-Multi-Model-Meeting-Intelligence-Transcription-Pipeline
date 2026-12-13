@@ -1,4 +1,4 @@
-# this one handles a compelte business workflow:
+# this one handles a complete business workflow:
 # uploading recording , validating media, creating processing jobs, tracking their progress, retrieving results, streaming events, cancelling jobs and deleteting data
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def _ext(upload: UploadFile) -> str:
 # it is generally preferable to reading an entire file directly into memory as bytes, especially for larger uploads
 # Our endpoint receives multipart from data
 
-# File() -> declares file upload fileds
+# File() -> declares file upload filed
 # Form() -> declares ordinary from fields
 
 # this one receives our jobs from frontend
@@ -102,7 +102,7 @@ async def create_job(
     svc: JobService = Depends(get_job_service), # JOb service
     settings: Settings = Depends(get_settings), 
     limits: media.MediaLimits = Depends(get_media_limits), # Media validation limits
-    ip: str | None = Depends(get_client_ip), # cilent IP address
+    ip: str | None = Depends(get_client_ip), # client IP address
 ) -> JobCreated:
     """Create a job. Send an `Idempotency-Key` header (8-64 chars, unique per logical upload) so that a retry after
     a lost response returns the original job (HTTP 200, `Idempotent-Replay: true`) instead of creating a duplicate."""
@@ -154,6 +154,14 @@ async def create_job(
     # this is a form of resource reservation
     header = request.headers.get("content-length", "")
     declared = int(header) if header.isdigit() else None
+    # this is same as 1024 * 1024
+    # it converts megabytes into bytes using binary units.
+
+    # Why do we need reserve_bytes?
+    # Imagine a client sends a request without a Content-Length header.
+    # The server cannot know the declared request size in advance.
+    # Our code reserves the maximum permitted request size as a conservative estimate.
+    # This prevents a missing header from bypassing quota reservation.
     reserve_bytes = declared if declared is not None else settings.max_request_mb * (1 << 20)
     # The idempotency check happens inside reserve(), BEFORE the files are saved, so the fingerprint has to cover their
     # content already: hash the received bytes now (only when the client sent a key; nothing else needs it).
@@ -179,6 +187,7 @@ async def create_job(
     res = await run_in_threadpool(svc.reserve, user, form, has_samples=bool(samples), reserve_bytes=reserve_bytes,
                                   ip=ip, idempotency_key=key, fingerprint=fp)
     # this one for handling idempotent replay
+    # and handling the duplicate requests
     if res.replayed:
         # Original upload is still running
         # this one prevents a retry from being treated as a completed operation while the OG upload is still in progress
@@ -225,7 +234,7 @@ async def create_job(
         # this validates the actual media file
         # Extension validation only checks the filename
         # the media probing examine the file itself
-        # things it's might inspects
+        # things it's might inspect
         # 1. Container format
         # 2. Video and audio streams
         # 3. Duration
@@ -250,7 +259,7 @@ async def create_job(
                                     min_seconds=settings.min_sample_seconds)
             sample_meta.append({"name": name, "file": fname})
     # Error handling and cleanup
-    # three way we are cleaning up
+    # three-way we are cleaning up
 
     # 1. Increment media rejection metric, abort creation
     # if the uploaded file is invalid
@@ -259,7 +268,7 @@ async def create_job(
     # 3. Return an appropriate unsupported-media err
     except MediaError as e:
         metrics.UPLOAD_REJECTED.labels("media").inc()
-        # this one here we are aboting a job using it's job_id
+        # this one here we are aborting a job using it's job_id
         await run_in_threadpool(svc.abort_creation, job.id)
         raise UnsupportedMedia(str(e)) from e
     # 2. Increment size rejection metric,abort creation
@@ -294,7 +303,7 @@ async def create_job(
 
 # Listing and retrieving jobs
 # this uses offset-based pagination
-# one limitation: offset pagination canbecome inefficient on very large datasets and concurrent insets can cause inconsistent page boundaries.Cursor pagination is worth considering if job volumns grow substantially
+# one limitation: offset pagination become inefficient on very large datasets and concurrent insets can cause inconsistent page boundaries.Cursor pagination is worth considering if job volumns grow substantially
 @router.get("", response_model=list[JobOut])
 def list_jobs(user: User = Depends(current_user), svc: JobService = Depends(get_job_service),
               limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)) -> list[JobOut]:
@@ -356,7 +365,7 @@ async def job_events(job_id: str, request: Request, user: User = Depends(current
 
     # why heartbeats ?
     # Reverse proxies and load balance may close connections that appear inactive
-    # heartbeats help keep the connection alive and allow the cilent to detect a broken stream
+    # heartbeats help keep the connection alive and allow the client to detect a broken stream
     gen = stream_events(
         request.app.state.async_redis, job_id, last_event_id=request.headers.get("last-event-id"),
         snapshot=snapshot, is_disconnected=request.is_disconnected, heartbeat_s=settings.sse_heartbeat_seconds,
@@ -437,3 +446,11 @@ def download_transcript(job_id: str, user: User = Depends(current_user), svc: Jo
                         ip: str | None = Depends(get_client_ip)) -> Response:
     jid, text = svc.transcript_text(user, job_id, ip)
     return _download(text, "text/plain; charset=utf-8", f"transcript-{jid[:8]}.txt")
+
+
+"""
+idempotency using in production:
+1. Scope keys properly
+2. Use database transactions
+3. Set a TTL
+"""

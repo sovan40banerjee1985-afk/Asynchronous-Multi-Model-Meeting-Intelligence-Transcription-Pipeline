@@ -251,7 +251,7 @@ class AuthService:
         return target
         # Return the updated user.
 
-    # Changes the tenant's data-reteention period
+    # Changes the tenant's data-retention period
     def set_retention(self, admin: User, hours: int, ip: str | None) -> Tenant:
         # Allow an administrator to change their tenant's retention period.
 

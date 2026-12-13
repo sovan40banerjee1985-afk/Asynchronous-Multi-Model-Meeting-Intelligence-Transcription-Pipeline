@@ -311,10 +311,11 @@ class _suppress:
             )
         )
 
-
+# for security and validation checkpoint
+# most the work happening like checking and extracting and validating
 def probe(
     path: Path,
-    limits: MediaLimits,
+    limits: MediaLimits, # CPU , memory , timeout and other execution limits
     *,
     max_seconds: float | None = None,
     min_seconds: float | None = None,
@@ -352,7 +353,7 @@ def probe(
     r = run_sandboxed(
         cmd,
         limits,
-        cwd=path.parent,
+        cwd=path.parent, # sets the working directory to the media files's parent directory
     )
 
     # Reject media files FFprobe cannot parse.

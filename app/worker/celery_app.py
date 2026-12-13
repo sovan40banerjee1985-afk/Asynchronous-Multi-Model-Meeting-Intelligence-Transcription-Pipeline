@@ -8,7 +8,8 @@ this benefits is that a long audio-processing job doesn't block our maintenance 
 """
 from __future__ import annotations
 
-"""Celery configuration.
+"""
+Celery configuration.
 
 Importable by the API (to enqueue jobs) without importing any ML code.
 """
@@ -26,8 +27,8 @@ settings = get_settings()
 # include tells Celery where task definitions are located.
 celery_app = Celery(
     "mom",
-    broker=settings.redis_url,
-    include=["app.worker.tasks"],
+    broker=settings.redis_url, # config redis as message broker
+    include=["app.worker.tasks"], # Tells Celery where our task definitions are located
 )
 
 # Configure Celery behavior.

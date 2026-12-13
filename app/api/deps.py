@@ -92,7 +92,7 @@ def get_client_ip(request: Request) -> str | None:
     return ip[:64] if ip else None
 
 
-# Endponts need to know who is making the request
+# Endpoints need to know who is making the request
 def current_user(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
@@ -280,7 +280,7 @@ def get_job_service(
     )
 
 
-# Provids configured media-processing limits
+# Provides configured media-processing limits
 def get_media_limits(
     settings: Settings = Depends(get_settings)
 ) -> MediaLimits:
