@@ -19,7 +19,7 @@ def load():
 
 def as_minutes(g: GoldCase) -> Minutes:
     # copy every list: tests append to the result and must never mutate the gold case
-    return Minutes("summary", list(g.discussion_points), list(g.decisions),
+    return Minutes("", list(g.discussion_points), list(g.decisions),
                    [ActionItem(a.action, a.owner, a.deadline) for a in g.action_items])
 
 
@@ -57,11 +57,14 @@ def test_faithfulness_checker_catches_injected_hallucinations_on_real_text():
     g, text = cases["01_product_launch"]
     bad = as_minutes(g)
     bad.decisions.append("Increase the marketing budget to 50000 dollars")           # invented number
-    bad.action_items.append(ActionItem("Prepare the press kit", "Priya", "next quarter"))   # invented owner + deadline
+    bad.action_items.append(ActionItem("Send the screenshots", "Priya", "next quarter"))    # real task, invented owner + deadline
+    bad.action_items.append(ActionItem("Prepare the press kit", "Ben", "Friday"))           # invented task: removed outright
     fixed, report = check(bad, text, g.attendees)
     joined = " ".join(report.notes)
     assert "50000" in joined and "Priya" in joined and "next quarter" in joined
-    assert fixed.action_items[-1].owner == "Not stated" and fixed.action_items[-1].deadline == "Not stated"
+    assert "Prepare the press kit" in joined and all(a.action != "Prepare the press kit" for a in fixed.action_items)
+    sent = next(a for a in fixed.action_items if a.action == "Send the screenshots")
+    assert sent.owner == "Not stated" and sent.deadline == "Not stated"
 
     g3, t3 = cases["03_nothing_decided"]
     invented = Minutes("s", decisions=["Add a progress bar to the onboarding flow"],
