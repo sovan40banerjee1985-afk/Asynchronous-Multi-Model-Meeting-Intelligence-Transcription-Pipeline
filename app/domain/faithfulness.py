@@ -95,6 +95,18 @@ WEAK_SUPPORT = 0.5
 # this is only a word-matching score. Even a score of 1.0 doesn't prove that the AI understood the sentence correctly
 WINDOW = 80
 
+_UNSTATED_VALUES = frozenset({
+    "", "none", "null", "nil", "unknown", "n/a", "na",
+    "not specified", "not provided", "unspecified", "tbd",
+    "to be determined",
+})
+
+
+def _canonical_optional_fact(value: str) -> str:
+    """Map common model placeholders to the single public representation."""
+    normalized = value.strip()
+    return NOT_STATED if normalized.casefold() in _UNSTATED_VALUES else normalized
+
 
 # Breaking text into words
 # this also convert the written word as a number
@@ -130,7 +142,7 @@ def best_window_support(
 
     # Use distinct claim tokens, so repeated words do not inflate the score.
 
-    # this one removes duplicate values from claims 
+    # this one removes duplicate values from claims
     # claims contains the values after creating tokens ['rahul','dtabase']
     uniq = set(claim)
     if not uniq:
@@ -150,7 +162,7 @@ def best_window_support(
     if not hits:
         return 0.0
 
-    # this is may look different but it's only purpose is getting 80 windows close words 
+    # this is may look different but it's only purpose is getting 80 windows close words
     # so at the end we can calculate the -> for checking whether its words have enough nearby textual support in the transcript
     # Sliding-window state: count token occurrences and track distinct tokens.
     best, left = 0, 0
@@ -245,57 +257,114 @@ def check(
     notes: list[str] = []
     scores: list[float] = []
 
-    # it checks one pice of generated MOM text at a time
-    # section -> what type of MOM content we ar checking
-    # text -> contains the actual generated claim
-    def judge(section: str, text: str) -> None:
-        """Score one claim and add a warning if its support is weak."""
-
+    def judge(section: str, text: str) -> bool:
+        """Score one generated claim and return whether it is grounded enough to publish."""
         toks = tokens(text)
         content = _content(toks)
-
-        # Ignore empty or non-informative claims.
         if not content:
-            return
+            # No factual content to score (for example an empty test placeholder).
+            return True
 
-        # Measure how many distinct claim words occur near each other in the transcript.
-        # using our sliding-window algo for checking how close the words are together
         support = best_window_support(content, positions)
         scores.append(support)
-
-        # Identify numbers in the claim that never appear in the transcript.
         bad_nums = sorted({t for t in toks if t.isdigit() and t not in numbers})
-        # if the generated claim contains an unsupported number, it adds a warning to notes
         if bad_nums:
             notes.append(
                 f'{section}: "{text[:140]}" mentions '
                 f'{", ".join(bad_nums)}, not found in the transcript.'
             )
-        # if the lexical support score is below our threshold, it adds a weak-supporting warning
-        elif support < WEAK_SUPPORT:
+            return False
+        if support < WEAK_SUPPORT:
             notes.append(
                 f'{section}: "{text[:140]}" is weakly supported '
-                f'by the transcript ({support:.0%}).'
+                f'by the transcript ({support:.0%}); removed from published minutes.'
             )
+            return False
+        return True
 
-    # below those we are running those in every one points
-    # Check every discussion point.
-    for p in out.discussion_points:
-        judge("Discussion point", p)
+    # Validate discussion points and decisions first. If one of these claims is
+    # rejected, do not let the same claim survive merely because the summary
+    # surrounds it with unrelated, well-supported words.
+    rejected_claims: list[str] = []
 
-    # Check every decision.
-    for d in out.decisions:
-        judge("Decision", d)
+    supported_discussion = []
+    for point in out.discussion_points:
+        if judge("Discussion point", point):
+            supported_discussion.append(point)
+        else:
+            rejected_claims.append(point)
+    out.discussion_points = supported_discussion
 
-    # Check every action item and its owner/deadline.
+    supported_decisions = []
+    for decision in out.decisions:
+        if judge("Decision", decision):
+            supported_decisions.append(decision)
+        else:
+            rejected_claims.append(decision)
+    out.decisions = supported_decisions
+
+    def repeats_rejected_claim(sentence: str) -> bool:
+        """Catch a rejected factual claim repeated inside a longer summary sentence."""
+        sentence_tokens = set(_content(tokens(sentence)))
+        if not sentence_tokens:
+            return False
+
+        for rejected in rejected_claims:
+            claim_tokens = set(_content(tokens(rejected)))
+            if len(claim_tokens) < 2:
+                continue
+
+            # Preserve named-entity anchoring: a rejected claim about Paul should
+            # not suppress an unrelated sentence that only mentions support.
+            proper_names = {
+                token.casefold()
+                for token in re.findall(r"\b[A-Z][a-zA-Z'-]{2,}\b", rejected)
+                if token.casefold() not in _STOP
+            }
+            if proper_names and not (proper_names & sentence_tokens):
+                continue
+
+            overlap = len(claim_tokens & sentence_tokens) / len(claim_tokens)
+            if overlap >= 0.4 and len(claim_tokens & sentence_tokens) >= 2:
+                notes.append(
+                    f'Summary: "{sentence[:140]}" repeats a claim rejected '
+                    f'elsewhere in the minutes; removed from published summary.'
+                )
+                return True
+        return False
+
+    # Validate summary sentence-by-sentence, including cross-section consistency.
+    summary_sentences = [
+        part.strip() for part in re.split(r"(?<=[.!?])\s+", out.summary.strip())
+        if part.strip()
+    ]
+    supported_summary = []
+    for sentence in summary_sentences:
+        if repeats_rejected_claim(sentence):
+            continue
+        if judge("Summary", sentence):
+            supported_summary.append(sentence)
+    out.summary = " ".join(supported_summary) or (
+        "No sufficiently transcript-supported summary could be generated."
+    )
+
+    # Remove placeholder/unsupported action descriptions. Owners and deadlines
+    # are independently normalized and checked below.
+    valid_actions = []
     for a in out.action_items:
-        judge("Action item", a.action)
+        a.action = a.action.strip()
+        if a.action.casefold() in _UNSTATED_VALUES:
+            notes.append('Action item: empty or placeholder action was removed.')
+            continue
+        if not judge("Action item", a.action):
+            continue
+
+        a.owner = _canonical_optional_fact(a.owner)
+        a.deadline = _canonical_optional_fact(a.deadline)
 
         # An owner is acceptable if it is a speaker or is mentioned in the transcript.
         if a.owner != NOT_STATED and a.owner.lower() not in labels_lc:
             owner_tokens = [t for t in tokens(a.owner) if t not in _STOP]
-
-            # If the owner is never mentioned, remove the unsupported owner.
             if not owner_tokens or any(t not in vocab for t in owner_tokens):
                 notes.append(
                     f'Action item owner "{a.owner}" is not a speaker and is never '
@@ -303,16 +372,17 @@ def check(
                 )
                 a.owner = NOT_STATED
 
-        # Check whether the deadline's meaningful words occur in the transcript.
+        # A deadline is kept only when its meaningful tokens appear in the transcript.
         if a.deadline != NOT_STATED:
             dl = _content(tokens(a.deadline))
-
             if dl and any(t not in vocab for t in dl):
                 notes.append(
                     f'Deadline "{a.deadline}" for "{a.action[:60]}" is not in '
                     f'the transcript; set to "{NOT_STATED}".'
                 )
                 a.deadline = NOT_STATED
+        valid_actions.append(a)
+    out.action_items = valid_actions
 
     # Calculate the average support score. No claims means score 1.0.
     claims = len(scores)

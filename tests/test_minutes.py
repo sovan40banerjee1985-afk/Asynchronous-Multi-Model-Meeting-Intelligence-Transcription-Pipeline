@@ -50,3 +50,20 @@ def test_markdown_escapes_table_cells():
 def test_roundtrip_dict():
     m = parse_minutes_json(json.dumps(GOOD))
     assert Minutes.from_dict(m.to_dict()) == m
+
+
+@pytest.mark.parametrize("placeholder", [
+    None, "", "None", "null", "unknown", "N/A", "not specified", "TBD",
+])
+def test_optional_owner_and_deadline_placeholders_normalize(placeholder):
+    raw = json.dumps({
+        "summary": "The team discussed the launch.",
+        "action_items": [{
+            "action": "Prepare release notes",
+            "owner": placeholder,
+            "deadline": placeholder,
+        }],
+    })
+    item = parse_minutes_json(raw).action_items[0]
+    assert item.owner == "Not stated"
+    assert item.deadline == "Not stated"

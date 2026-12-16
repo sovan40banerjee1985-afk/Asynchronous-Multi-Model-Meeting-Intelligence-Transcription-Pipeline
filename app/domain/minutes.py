@@ -28,6 +28,24 @@ MAX_ITEMS = 50
 # Maximum number of characters allowed in a text field
 MAX_TEXT = 1500
 
+# Common model-generated placeholders that mean no owner/deadline was stated.
+# Normalize these at the schema boundary so literal "None"/"null" never leak
+# into the user-facing minutes.
+_UNSTATED_VALUES = frozenset({
+    "", "none", "null", "nil", "unknown", "n/a", "na",
+    "not specified", "not provided", "unspecified", "tbd", "to be determined",
+})
+
+
+def _optional_fact(value: Any, what: str) -> str:
+    """Validate an optional owner/deadline and canonicalize empty placeholders."""
+    if value is None:
+        return NOT_STATED
+    text = _text(value, what)
+    if text.casefold() in _UNSTATED_VALUES:
+        return NOT_STATED
+    return text
+
 
 # Represents one task identified in the meeting.
 # this class represents one task discussed during a meeting
@@ -201,21 +219,25 @@ def parse_minutes_json(raw: str) -> Minutes:
         # Extract and validate the action description.
         action = _text(it.get("action"), f"action_items[{i}].action")
 
-        # Skip an action item if its action description is empty.
-        if not action:
+        # Skip empty/null-like placeholders; they are not real tasks.
+        if not action or action.casefold() in {
+            "none", "null", "nil", "unknown", "n/a", "na",
+            "not stated", "not specified", "not provided", "unspecified", "tbd",
+            "to be determined",
+        }:
             continue
 
         # Extract and validate the owner; use Not stated if missing or empty.
-        owner = _text(
-            it.get("owner") or NOT_STATED,
-            f"action_items[{i}].owner"
-        ) or NOT_STATED
+        owner = _optional_fact(
+            it.get("owner"),
+            f"action_items[{i}].owner",
+        )
 
-        # Extract and validate the deadline; use Not stated if missing or empty.
-        deadline = _text(
-            it.get("deadline") or NOT_STATED,
-            f"action_items[{i}].deadline"
-        ) or NOT_STATED
+        # Missing or placeholder deadlines use one consistent display value.
+        deadline = _optional_fact(
+            it.get("deadline"),
+            f"action_items[{i}].deadline",
+        )
 
         # Create an ActionItem object and add it to the validated list.
         items.append(ActionItem(action, owner, deadline))
@@ -249,11 +271,20 @@ def parse_minutes_json(raw: str) -> Minutes:
 # 5. Use "Not stated" when the owner or deadline is missing.
 # System instructions that tell the LLM how to generate accurate minutes.
 SYSTEM = (
-    "You write accurate meeting minutes from a speaker-labeled transcript. "
-    "Use only what is in the transcript; never invent names, numbers, dates or decisions. "
+    "You write evidence-grounded meeting minutes from a speaker-labeled transcript. "
+    "Use only facts explicitly supported by the supplied meeting content; never invent names, "
+    "numbers, dates, decisions, commitments, owners, or deadlines. "
+    "A discussion, suggestion, question, or proposed task is NOT an action item unless someone "
+    "clearly accepts, commits to, or is explicitly assigned that task. "
+    "Do not turn statements such as 'we are working on it' into a specific person's task unless "
+    "the transcript clearly identifies that person as responsible. "
+    "Use only a speaker label or a person explicitly named in the transcript as an owner. "
+    "If responsibility or timing is ambiguous or absent, use the exact value "
+    f'"{NOT_STATED}". '
+    "Do not infer that an action was agreed merely because it was discussed. "
     "Segments tagged [low confidence] may be mis-transcribed and [overlapping speech] may mix speakers: "
-    "do not build decisions or action items on them alone. "
-    f'If an owner or deadline is not stated, write "{NOT_STATED}".'
+    "never base a decision, owner, deadline, or action item on those segments alone. "
+    "When evidence is insufficient, omit the item rather than guessing."
 )
 
 
@@ -264,7 +295,9 @@ SCHEMA_HINT = (
     ' "discussion_points": ["one string per topic discussed"],\n'
     ' "decisions": ["one string per decision actually made"],\n'
     ' "action_items": [{"action": "what", "owner": "speaker or person named", "deadline": "when or Not stated"}]}\n'
-    "Use empty lists when there is nothing to report."
+    "Use empty lists when there is nothing to report. "
+    "Action items must be explicit commitments or assignments, not suggestions or general discussion. "
+    'Use "Not stated" for any owner or deadline not directly supported by the transcript.'
 )
 
 
