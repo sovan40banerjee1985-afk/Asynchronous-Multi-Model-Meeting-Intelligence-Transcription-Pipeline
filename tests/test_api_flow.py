@@ -17,6 +17,7 @@ from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.config import Settings, get_settings  # noqa: E402
+from app.core.metrics import HTTP_REQUEST_SECONDS  # noqa: E402
 from app.db.models import AuditLog, Job  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.services.events import EventPublisher  # noqa: E402
@@ -131,6 +132,39 @@ def test_security_headers_and_health(client):
     assert r.headers["x-content-type-options"] == "nosniff" and "frame-ancestors 'none'" in r.headers["content-security-policy"]
 
 
+def test_request_histogram_records_normal_requests_and_excludes_metrics(client):
+    def samples():
+        return [sample for family in HTTP_REQUEST_SECONDS.collect() for sample in family.samples]
+
+    def count_total():
+        return sum(sample.value for sample in samples() if sample.name == "mom_http_request_duration_seconds_count")
+
+    before = count_total()
+    response = client.get("/api/auth/me")
+    assert response.status_code == 401
+
+    observed = samples()
+    count = next(
+        sample for sample in observed
+        if sample.name == "mom_http_request_duration_seconds_count"
+        and sample.labels == {"method": "GET", "route": "/api/auth/me", "status": "401"}
+    )
+    inf_bucket = next(
+        sample for sample in observed
+        if sample.name == "mom_http_request_duration_seconds_bucket"
+        and sample.labels == {"method": "GET", "route": "/api/auth/me", "status": "401", "le": "+Inf"}
+    )
+    assert count.value >= 1
+    assert inf_bucket.value == count.value
+    assert count_total() == before + 1
+
+    # Monitoring and health endpoints stay out of the request histogram.
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/readyz").status_code == 200
+    assert client.get("/metrics").status_code == 200
+    assert count_total() == before + 1
+
+
 # ------------------------------------------------------------------ jobs
 @needs_ffmpeg
 def test_create_job_dispatches_and_requires_consent(client, wav_bytes):
@@ -196,6 +230,75 @@ def test_failed_job_can_be_retried_when_input_is_retained(client, wav_bytes):
     again = client.post(f"/api/jobs/{jid}/retry", headers=h)
     assert again.status_code == 409
     assert st.dispatcher.ids == [jid, jid]
+
+
+@needs_ffmpeg
+def test_exhausted_job_with_checkpoint_gets_one_audited_recovery_attempt(client, wav_bytes):
+    h = register(client, "checkpoint-recovery@acme.com")
+    jid = upload(client, h, wav_bytes).json()["job_id"]
+    st = client.app_state
+
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        job.status = "error"
+        job.attempts = 3
+        job.max_attempts = 3
+        job.finished_at = datetime.now(UTC)
+        job.expires_at = datetime.now(UTC) + timedelta(hours=1)
+        job.transcript_enc = st.cipher.encrypt("[00:00-00:04] Speaker 1: hello")
+        job.speaker_map_enc = st.cipher.encrypt(
+            json.dumps({"Speaker 1": {"name": None, "score": None, "margin": None, "reason": "no_samples"}})
+        )
+        s.commit()
+
+    response = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "queued"
+    assert response.json()["attempts"] == 3
+    assert st.dispatcher.ids == [jid, jid]
+
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        assert job.attempts == 3  # the existing count is preserved until claim
+        assert job.max_attempts == 4  # exactly one bounded recovery claim
+        events = s.query(AuditLog).filter_by(
+            action="job.checkpoint_recovery_requested",
+            resource_id=jid,
+        ).all()
+        assert len(events) == 1
+
+        # Model the recovery attempt failing; the same job cannot extend its
+        # attempt budget for a second time.
+        job.status = "error"
+        job.attempts = 4
+        job.finished_at = datetime.now(UTC)
+        s.commit()
+
+    second = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert second.status_code == 409
+    assert st.dispatcher.ids == [jid, jid]
+
+
+@needs_ffmpeg
+def test_exhausted_job_without_checkpoint_cannot_extend_attempt_budget(client, wav_bytes):
+    h = register(client, "checkpoint-missing@acme.com")
+    jid = upload(client, h, wav_bytes).json()["job_id"]
+    st = client.app_state
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        job.status = "error"
+        job.attempts = 3
+        job.max_attempts = 3
+        job.finished_at = datetime.now(UTC)
+        job.expires_at = datetime.now(UTC) + timedelta(hours=1)
+        s.commit()
+
+    response = client.post(f"/api/jobs/{jid}/retry", headers=h)
+    assert response.status_code == 409
+    with st.session_factory() as s:
+        job = s.get(Job, jid)
+        assert job.attempts == 3 and job.max_attempts == 3
+    assert st.dispatcher.ids == [jid]
 
 
 @needs_ffmpeg

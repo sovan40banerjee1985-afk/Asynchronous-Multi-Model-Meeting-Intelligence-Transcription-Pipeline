@@ -71,8 +71,8 @@ If a step fails, the failing step name tells you where to look:
 |---|---|
 | `readiness /readyz` | `docker compose ... logs api` (database/Redis reachable? did `migrate` finish?) |
 | `upload accepted` | api logs; response body printed by the script (415 = media validation, 422 = consent/form) |
-| `processing finished successfully` | `logs worker`: HF token/licence, model download, CUDA/CPU errors; the job's `error_message` is printed |
-| `minutes are present` | worker log: "minutes failed validation": the small CPU LLM may not emit valid JSON; try `E2E_LLM=Qwen/Qwen2.5-3B-Instruct` |
+| `processing finished successfully` | `logs worker`: Gemini key/model access, HF token/licence for speaker models, model download, CUDA/CPU errors; the job's `error_message` is printed |
+| `minutes are present` | worker log: "minutes failed validation": inspect the job's safe error message and verify `GEMINI_API_KEY` / `GEMINI_MODEL` |
 | `another organisation cannot see the job` | **a real isolation bug: stop and investigate before anything else** |
 
 The e2e stack uses small CPU models: it proves the **plumbing**, not quality. Quality is #4, #6 and #7.

@@ -1,9 +1,10 @@
 -r requirements-api.txt
-torch
+
 transformers>=4.56
 accelerate
-bitsandbytes
 pyannote.audio>=3.3
 faster-whisper>=1.0.3
 soundfile
 av==18.1.0
+google-genai>=3.9.0,<4
+groq>=0.31,<2

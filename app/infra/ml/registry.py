@@ -122,45 +122,25 @@ class ModelRegistry:
 
     # Returns the language model
     def llm(self) -> Any:
-        # Import LLM class only when requested.
-        from app.infra.ml.llm import Llm
+        # Import only the selected hosted provider when minutes generation is used.
+        if self.cfg.llm_provider == "groq":
+            from app.infra.ml.groq_llm import GroqLlm
+            provider = GroqLlm
+        elif self.cfg.llm_provider == "gemini":
+            from app.infra.ml.llm import Llm
+            provider = Llm
+        else:  # protects callers passing an unvalidated settings-like object
+            raise ValueError(f"Unsupported LLM provider: {self.cfg.llm_provider}")
+        return self._get("llm", provider)
 
-        return self._get("llm", Llm)
-
-    # Loads all models and runs a self-test
+    # Preload local models; the hosted Gemini model is only called by jobs.
     def preload(self) -> None:
-        # Load all four models in the specified order.
         for load in (
             self.diarizer,
             self.embedder,
             self.asr,
-            self.llm
         ):
             load()
-
-        # Run a basic LLM functionality test after loading.
-        self.self_test()
-
-    # checks whenever the LLM generates a non-empty response
-    def self_test(self) -> None:
-        """Check that the LLM can generate a non-empty response."""
-
-        # Request a simple response from the LLM.
-        out = self.llm().generate(
-            [
-                {
-                    "role": "user",
-                    "content": "Reply with the single word: OK"
-                }
-            ],
-            max_new_tokens=8
-        )
-
-        # Raise an error if the model produces an empty response.
-        if not out.strip():
-            raise RuntimeError(
-                "LLM self-test produced no output"
-            )
 
     # Reports model and library versions
     def versions(self) -> dict[str, Any]:
@@ -170,7 +150,9 @@ class ModelRegistry:
         # Return model IDs, revisions, matching settings and library versions.
         return {
             "whisper": f"{c.whisper_model}@{c.whisper_revision or 'latest'}",
-            "llm": f"{c.llm_id}@{c.llm_revision or 'latest'}",
+            "llm": (
+                c.groq_model if c.llm_provider == "groq" else c.gemini_model
+            ),
             "diarization": f"{c.diarization_id}@{c.diarization_revision or 'latest'}",
             "embedding": f"{c.embedding_id}@{c.embedding_revision or 'latest'}",
 

@@ -40,3 +40,31 @@ USER mom
 ENV DATA_DIR=/data TMPDIR=/data/tmp WORKER_ROLE=gpu HF_HOME=/home/mom/.cache/huggingface
 # One job at a time on the GPU (solo pool): no CUDA-after-fork problems, simple metrics, cooperative cancel.
 CMD ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "mom", "-P", "solo", "--loglevel=INFO"]
+# ---- CPU worker image for local development ----
+FROM api AS worker-cpu
+
+USER root
+
+COPY requirements-worker-cpu.txt .
+
+RUN pip install --default-timeout=300 --retries=10 \
+    -r requirements-worker-cpu.txt \
+    && pip install --default-timeout=300 --retries=10 \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --force-reinstall \
+    torch==2.11.0+cpu torchaudio==2.11.0+cpu
+
+# PyPI's Linux TorchCodec default is CUDA-enabled and requires libnvrtc.so.13.
+# Install the matching CPU wheel explicitly for the CPU development worker.
+RUN pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+    torchcodec==0.11.1
+
+RUN mkdir -p /home/mom/.cache/huggingface /data/tmp/matplotlib \
+    && chown -R mom:mom /home/mom/.cache /data/tmp
+
+USER mom
+
+ENV HF_HOME=/home/mom/.cache/huggingface \
+    MPLCONFIGDIR=/data/tmp/matplotlib
+
+CMD ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "mom", "-P", "solo", "--loglevel=INFO"]

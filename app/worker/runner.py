@@ -55,6 +55,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from cryptography.fernet import InvalidToken
+
 from sqlalchemy import update
 
 from app.core import metrics
@@ -132,6 +134,14 @@ class JobSpec:
             j.attempts,
             j.max_attempts,
         )
+
+
+@dataclass(frozen=True)
+class TranscriptCheckpoint:
+    transcript: str
+    lines: list[str]
+    labels: list[str]
+    speaker_map: dict[str, dict[str, Any]]
 
 
 def _now() -> datetime:
@@ -449,6 +459,138 @@ class JobRunner:
     # The pipeline
     # ------------------------------------------------------------------
     def _pipeline(
+        self,
+        spec: JobSpec,
+        ctx: JobContext,
+    ) -> dict[str, Any]:
+        checkpoint = self._load_transcript_checkpoint(spec)
+        if checkpoint is not None:
+            log.info("resuming from transcript checkpoint", extra={"job_id": spec.id})
+            return self._pipeline_from_checkpoint(spec, ctx, checkpoint)
+        return self._pipeline_from_audio(spec, ctx)
+
+    def _load_transcript_checkpoint(
+        self,
+        spec: JobSpec,
+    ) -> TranscriptCheckpoint | None:
+        """Load a validated checkpoint from this exact job row, if available."""
+        with session_scope(self.res.session_factory) as s:
+            job = JobRepository(s).get(spec.id)
+            if (
+                job is None
+                or job.id != spec.id
+                or job.purged_at is not None
+                or not job.transcript_enc
+                or not job.speaker_map_enc
+            ):
+                return None
+
+            try:
+                transcript = self.res.cipher.decrypt(job.transcript_enc)
+                raw_speakers = self.res.cipher.decrypt(job.speaker_map_enc)
+                speaker_map = json.loads(raw_speakers)
+            except (InvalidToken, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+                log.warning(
+                    "transcript checkpoint is invalid; restarting full pipeline",
+                    extra={"job_id": spec.id},
+                )
+                return None
+
+        if (
+            not isinstance(transcript, str)
+            or not transcript.strip()
+            or len(transcript) > 5_000_000
+            or "\x00" in transcript
+            or not isinstance(speaker_map, dict)
+            or not speaker_map
+        ):
+            return None
+
+        # Validate the stored speaker mapping before using it to form prompts.
+        speaker_labels: dict[str, str] = {}
+        for speaker_id, details in speaker_map.items():
+            if (
+                not isinstance(speaker_id, str)
+                or not speaker_id.strip()
+                or not isinstance(details, dict)
+            ):
+                return None
+            name = details.get("name")
+            if name is not None and not isinstance(name, str):
+                return None
+            label = (name or speaker_id).strip()
+            if label:
+                speaker_labels[speaker_id] = label
+
+        lines = transcript.splitlines()
+        if not lines or not speaker_labels:
+            return None
+
+        labels = {
+            label
+            for label in speaker_labels.values()
+            if any(f"] {label}: " in line for line in lines)
+        }
+        if not labels:
+            return None
+
+        # Each rendered transcript line must carry a speaker label represented
+        # by this job's authenticated, encrypted speaker map.
+        if any(
+            not line.strip()
+            or not any(f"] {label}: " in line for label in labels)
+            for line in lines
+        ):
+            return None
+
+        return TranscriptCheckpoint(
+            transcript=transcript,
+            lines=lines,
+            labels=sorted(labels),
+            speaker_map=speaker_map,
+        )
+
+    def _pipeline_from_checkpoint(
+        self,
+        spec: JobSpec,
+        ctx: JobContext,
+        checkpoint: TranscriptCheckpoint,
+    ) -> dict[str, Any]:
+        # Check cancellation and ownership before transitioning directly to LLM.
+        ctx.tick(force=True)
+        ctx.stage(Stage.MINUTES, 0.70, "Writing the minutes")
+        minutes = self._write_minutes(
+            spec,
+            [],
+            checkpoint.labels,
+            checkpoint.lines,
+            ctx,
+        )
+        minutes, report = faithfulness.check(
+            minutes,
+            checkpoint.transcript,
+            checkpoint.labels,
+        )
+        metrics.FAITHFULNESS.observe(report.score)
+
+        matched = sum(
+            1 for details in checkpoint.speaker_map.values()
+            if details.get("name") in checkpoint.labels
+        )
+        quality = {
+            "speakers_detected": len(checkpoint.labels),
+            "speakers_matched": matched,
+            "faithfulness_score": report.score,
+            "faithfulness_flags": report.flagged,
+        }
+        return {
+            "minutes": minutes,
+            "attendees": checkpoint.labels,
+            "matches": checkpoint.speaker_map,
+            "quality": quality,
+        }
+
+    def _pipeline_from_audio(
         self,
         spec: JobSpec,
         ctx: JobContext,
@@ -774,10 +916,11 @@ class JobRunner:
         # Get the LLM lazily from the model registry.
         llm = self.ml.llm()
 
-        def on_token(_n: int) -> None:
+        def on_token(token_count: int) -> None:
             # Called during generation. tick() can raise to abort generation.
             ctx.tick()
-            metrics.LLM_TOKENS.inc()
+            if token_count > 0:
+                metrics.LLM_TOKENS.inc(token_count)
 
         # Connect MinutesWriter callbacks to job progress and metrics.
         hooks = Hooks(

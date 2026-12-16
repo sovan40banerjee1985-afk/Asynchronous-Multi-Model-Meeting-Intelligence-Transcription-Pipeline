@@ -205,7 +205,7 @@ def _on_ready(**_: object) -> None:
 
                 runner = _get_runner()
 
-                runner.ml.preload()  # fail fast on bad model config; the self-test runs inside
+                runner.ml.preload()  # preload local audio/speaker models only
 
         stop = threading.Event()
         threading.Thread(target=_health_loop, args=(stop,), daemon=True, name="worker-health").start()

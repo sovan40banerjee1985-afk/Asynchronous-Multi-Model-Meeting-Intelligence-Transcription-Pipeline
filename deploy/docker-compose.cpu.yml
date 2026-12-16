@@ -1,0 +1,25 @@
+services:
+  api:
+    ports:
+      - "127.0.0.1:8000:8000"
+  caddy:
+    profiles:
+      - production
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: worker-cpu
+
+    environment:
+      DEVICE: cpu
+      PRELOAD_MODELS: "false"
+      WORKER_ROLE: cpu
+      GEMINI_REQUEST_TIMEOUT_MS: ${GEMINI_REQUEST_TIMEOUT_MS:-120000}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GROQ_REQUEST_TIMEOUT_SECONDS: ${GROQ_REQUEST_TIMEOUT_SECONDS:-120}
+
+    deploy: !reset {}

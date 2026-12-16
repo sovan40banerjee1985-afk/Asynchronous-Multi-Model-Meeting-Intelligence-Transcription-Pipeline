@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,7 +27,7 @@ from app.core.errors import (
     ConsentRequired, Conflict, DataUnavailable, Gone, IdempotencyKeyReused, NotFound, QuotaExceeded,
     ServiceUnavailable, TooManyActiveJobs,
 )
-from app.db.models import Job, User
+from app.db.models import AuditLog, Job, User
 from app.db.repositories import JobRepository
 from app.domain.admission import AdmissionInputs, Denial, decide, decide_actual_upload
 from app.domain.entities import TERMINAL_STATUSES, JobStatus
@@ -755,8 +756,24 @@ class JobService:
         if job.expires_at is not None and job.expires_at <= now:
             raise Gone("This failed job has expired. Upload the recording again.")
 
+        checkpoint_recovery = False
         if job.attempts >= job.max_attempts:
-            raise Conflict("The maximum processing attempts have been used.")
+            recovery_already_used = self.s.scalar(
+                select(AuditLog.id)
+                .where(
+                    AuditLog.action == "job.checkpoint_recovery_requested",
+                    AuditLog.resource_type == "job",
+                    AuditLog.resource_id == job.id,
+                )
+                .limit(1)
+            )
+            if (
+                not job.transcript_enc
+                or not job.speaker_map_enc
+                or recovery_already_used is not None
+            ):
+                raise Conflict("The maximum processing attempts have been used.")
+            checkpoint_recovery = True
 
         # The pipeline retains normalized audio after a failure so it can resume
         # without requiring the already securely-deleted original recording.
@@ -786,6 +803,7 @@ class JobService:
             job.id,
             JobStatus.QUEUED,
             from_=[JobStatus.ERROR],
+            **({"max_attempts": job.attempts + 1} if checkpoint_recovery else {}),
             stage=None,
             stage_label="Queued",
             progress=0.0,
@@ -802,11 +820,14 @@ class JobService:
             raise Conflict("This job changed state. Refresh it and try again.")
 
         self.audit.log(
-            "job.retry_requested",
+            "job.checkpoint_recovery_requested" if checkpoint_recovery else "job.retry_requested",
             user=user,
             resource=("job", job.id),
             ip=ip,
-            detail={"previous_attempts": job.attempts},
+            detail={
+                "previous_attempts": job.attempts,
+                **({"one_time_checkpoint_recovery": True} if checkpoint_recovery else {}),
+            },
         )
         self.s.commit()
 

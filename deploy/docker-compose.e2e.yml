@@ -20,8 +20,6 @@ x-env: &env
   DEVICE: cpu
   HF_TOKEN: ${HF_TOKEN:-}
   WHISPER_MODEL: ${E2E_WHISPER:-tiny.en}
-  LLM_ID: ${E2E_LLM:-Qwen/Qwen2.5-1.5B-Instruct}
-  LLM_4BIT: "false"
   PRELOAD_MODELS: "false"
   MAX_MEDIA_SECONDS: "600"
   JOB_MAX_SECONDS: "3600"
@@ -52,7 +50,14 @@ services:
   worker:                        # same image as production, CPU only
     build: { context: .., dockerfile: deploy/Dockerfile, target: worker }
     stop_grace_period: 2m        # as in production: `docker compose stop worker` is a GRACEFUL shutdown, `kill -s KILL` is a crash
-    environment: *env
+    environment:
+      <<: *env
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GROQ_REQUEST_TIMEOUT_SECONDS: ${GROQ_REQUEST_TIMEOUT_SECONDS:-120}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     volumes: ["data:/data", "hf_cache:/home/mom/.cache/huggingface"]
     depends_on:
       migrate: { condition: service_completed_successfully }

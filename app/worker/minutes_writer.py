@@ -57,8 +57,8 @@ class LlmPort(Protocol):
     def count_tokens(self, text: str) -> int: ...
 
     # Generate text from chat messages.
-    # on_token can be called during generation and may raise
-    # an exception to interrupt generation.
+    # on_token receives zero for streaming cancellation checkpoints and the
+    # final provider-reported token count or a local estimate. It may raise.
     def generate(
         self,
         messages: Messages,
@@ -102,7 +102,8 @@ class Hooks:
         lambda _p, _l: None
     )
 
-    # Called during token generation.
+    # Called during token generation; zero is a cancellation checkpoint and a
+    # positive value reports generated tokens after a completed response.
     # May raise an exception to request cancellation or timeout.
     on_token: Callable[[int], None] | None = None
 

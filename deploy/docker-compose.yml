@@ -49,7 +49,13 @@ services:
   worker:                     # GPU worker: one job at a time
     build: { context: .., dockerfile: deploy/Dockerfile, target: worker }
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # Preserve the production GPU worker's Gemini default. Groq credentials
+      # are intentionally injected only by the CPU development overlay.
+      LLM_PROVIDER: ${GPU_LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     volumes: ["data:/data", "hf_cache:/home/mom/.cache/huggingface"]
     stop_grace_period: 2m     # on SIGTERM the running job is checkpointed back onto the queue, not killed
     deploy:
@@ -92,10 +98,10 @@ services:
   prometheus:
     image: prom/prometheus:v2.54.1
     restart: unless-stopped
+    ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./alerts.yml:/etc/prometheus/alerts.yml:ro
-      - ./metrics_token:/etc/prometheus/metrics_token:ro   # file containing METRICS_TOKEN
       - promdata:/prometheus
   alertmanager:
     image: prom/alertmanager:v0.27.0

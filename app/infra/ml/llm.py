@@ -1,144 +1,198 @@
 from __future__ import annotations
 
+import math
+import random
+import time
 from collections.abc import Callable
 from typing import Any
 
+from app.domain.errors import JobError, PermanentJobError, TransientJobError
 
-# loading a Large Language Model , counting tokens, and generating text from conversations
-# this one generates meeting minutes or summaries from transcript information
+
+_MAX_PROVIDER_ATTEMPTS = 3
+_RETRY_BASE_SECONDS = 0.5
+_RETRY_MAX_SECONDS = 4.0
+
 
 class Llm:
+    """Hosted Gemini adapter for the existing minutes writer interface."""
 
-    # Loads the LLM and tokenizer
-    def __init__(self, cfg: Any, device: str) -> None:
-        # Import PyTorch and Hugging Face model utilities.
-        import torch
-        from transformers import (
-            AutoModelForCausalLM,
-            AutoTokenizer,
-            BitsAndBytesConfig
-        )
+    def __init__(
+        self,
+        cfg: Any,
+        device: str = "cpu",
+        *,
+        client: Any | None = None,
+    ) -> None:
+        del device  # The hosted model does not use the worker's CPU/GPU.
+        self.model = cfg.gemini_model
+        api_key = cfg.gemini_api_key.get_secret_value()
+        if not api_key and client is None:
+            raise PermanentJobError("Gemini API key is not configured")
 
-        # Retrieve the Hugging Face access token.
-        token = cfg.hf_token.get_secret_value() or None
+        if client is None:
+            from google import genai
+            from google.genai import types
 
-        # Get the model revision, or None if not configured.
-        rev = cfg.llm_revision or None
-
-        # Load the tokenizer associated with the selected LLM.
-        self.tok = AutoTokenizer.from_pretrained(
-            cfg.llm_id,
-            revision=rev,
-            token=token
-        )
-
-        # Arguments used when loading the language model.
-        kwargs: dict[str, Any] = {
-            "revision": rev,
-            "token": token
-        }
-
-        # Apply GPU-specific configuration.
-        if device == "cuda":
-            # Automatically distribute model layers across available GPUs.
-            kwargs["device_map"] = "auto"
-
-            if cfg.llm_4bit:
-                # Load the model using 4-bit quantization.
-                # This reduces GPU memory consumption.
-                kwargs["quantization_config"] = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_compute_dtype=torch.float16
-                )
-            else:
-                # Use half-precision floating-point weights.
-                kwargs["torch_dtype"] = torch.float16
-
-        # Load the actual causal language model.
-        self.model = AutoModelForCausalLM.from_pretrained(
-            cfg.llm_id,
-            **kwargs
-        )
-
-        # Set the model to evaluation mode.
-        self.model.eval()
-
-    # Counts tokens in text
-    def count_tokens(self, text: str) -> int:
-        # Convert text into token IDs and return the token count.
-        return len(
-            self.tok.encode(
-                text,
-                add_special_tokens=False
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    timeout=getattr(cfg, "gemini_request_timeout_ms", 120_000),
+                ),
             )
-        )
+        self.client = client
 
+    @staticmethod
+    def count_tokens(text: str) -> int:
+        """Estimate tokens locally for chunking without extra API requests."""
+        return math.ceil(len(text) / 4)
 
-    # Generates text using the LLM
+    @staticmethod
+    def _contents(messages: list[dict[str, str]]) -> tuple[str | None, list[dict[str, Any]]]:
+        system = [m["content"] for m in messages if m["role"] == "system"]
+        contents = [
+            {
+                "role": "model" if message["role"] == "assistant" else "user",
+                "parts": [{"text": message["content"]}],
+            }
+            for message in messages
+            if message["role"] != "system"
+        ]
+        return "\n\n".join(system) or None, contents
+
+    @staticmethod
+    def _chunk_text(chunk: Any) -> str:
+        # The SDK's convenience `text` property can raise ValueError when a
+        # chunk contains non-text parts. Extract text parts directly instead.
+        try:
+            text = getattr(chunk, "text", None)
+        except ValueError:
+            text = None
+        if isinstance(text, str):
+            return text
+
+        candidates = getattr(chunk, "candidates", None) or []
+        pieces = []
+        for candidate in candidates:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                part_text = getattr(part, "text", None)
+                if isinstance(part_text, str):
+                    pieces.append(part_text)
+        return "".join(pieces)
+
     def generate(
         self,
         messages: list[dict[str, str]],
         *,
         max_new_tokens: int,
-        on_token: Callable[[int], None] | None = None
+        on_token: Callable[[int], None] | None = None,
     ) -> str:
+        system_instruction, contents = self._contents(messages)
+        output: list[str] = []
+        reported_output_tokens: int | None = None
+        config: dict[str, Any] = {
+            "max_output_tokens": max_new_tokens,
+            # Gemini 3.8 Flash defaults to medium thinking. Low leaves more of
+            # the existing output-token budget for the requested minutes JSON.
+            "thinking_config": {"thinking_level": "low"},
+        }
+        if system_instruction:
+            config["system_instruction"] = system_instruction
 
-        # Import generation utilities.
-        import torch
-        from transformers import StoppingCriteria, StoppingCriteriaList
-
-        # Convert conversation messages into the model's chat format.
-        # Also convert them into tensors ready for model input.
-        inputs = self.tok.apply_chat_template(
-            messages,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True
-        ).to(self.model.device)
-
-        # Record how many tokens belong to the input prompt.
-        n_in = inputs["input_ids"].shape[1]
-
-        # Custom stopping callback.
-        class _Hook(StoppingCriteria):
-            def __call__(
-                self,
-                input_ids: Any,
-                scores: Any,
-                **_: Any
-            ) -> Any:
-
-                # Calculate the number of newly generated tokens.
-                if on_token is not None:
-                    on_token(
-                        int(input_ids.shape[1] - n_in)
-                    )
-
-                # Return False for every batch item:
-                # do not stop generation through this hook.
-                return torch.zeros(
-                    input_ids.shape[0],
-                    dtype=torch.bool,
-                    device=input_ids.device
+        for attempt in range(_MAX_PROVIDER_ATTEMPTS):
+            # A new request gets a fresh stream/output buffer. Once any text has
+            # arrived, never silently issue a duplicate generation request.
+            output = []
+            reported_output_tokens = None
+            try:
+                stream = self.client.models.generate_content_stream(
+                    model=self.model,
+                    contents=contents,
+                    config=config,
                 )
+                for chunk in stream:
+                    usage = getattr(chunk, "usage_metadata", None)
+                    candidate_tokens = getattr(usage, "candidates_token_count", None)
+                    if isinstance(candidate_tokens, int):
+                        # Stream chunks report cumulative usage; keep the latest.
+                        reported_output_tokens = candidate_tokens
 
-        # Disable gradient calculation during inference.
-        with torch.inference_mode():
+                    text = self._chunk_text(chunk)
+                    if on_token is not None:
+                        on_token(0)
+                    if not text:
+                        continue
+                    output.append(text)
+                if on_token is not None:
+                    # Report usage once the SDK gives its final metadata (or use a
+                    # local estimate if it omits it).
+                    on_token(
+                        reported_output_tokens
+                        if reported_output_tokens is not None
+                        else self.count_tokens("".join(output))
+                    )
+                return "".join(output)
+            except Exception as exc:
+                retry_status, permanent_status, timeout = self._classify_error(exc)
 
-            # Generate the response.
-            out = self.model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                stopping_criteria=StoppingCriteriaList([_Hook()]),
-                pad_token_id=self.tok.eos_token_id
-            )
+                # Invalid credentials, inaccessible models, and malformed
+                # requests are permanent. Never include SDK error bodies.
+                if permanent_status is not None:
+                    raise PermanentJobError(
+                        f"Gemini rejected the request (HTTP {permanent_status})"
+                    ) from None
 
-        # Remove the original prompt tokens and decode only new tokens.
-        return str(
-            self.tok.decode(
-                out[0, n_in:],
-                skip_special_tokens=True
-            )
+                if isinstance(exc, JobError):
+                    raise
+
+                retryable = retry_status is not None or timeout
+                # Do not repeat a paid generation after the provider has already
+                # yielded content. The outer job retry can resume from transcript.
+                can_retry = (
+                    retryable
+                    and not output
+                    and attempt + 1 < _MAX_PROVIDER_ATTEMPTS
+                )
+                if can_retry:
+                    if on_token is not None:
+                        on_token(0)
+                    ceiling = min(
+                        _RETRY_BASE_SECONDS * (2 ** attempt),
+                        _RETRY_MAX_SECONDS,
+                    )
+                    time.sleep(random.uniform(ceiling / 2, ceiling))
+                    continue
+
+                if timeout:
+                    raise TransientJobError("Gemini request timed out") from None
+                if retry_status is not None:
+                    raise TransientJobError(
+                        f"Gemini is temporarily unavailable (HTTP {retry_status})"
+                    ) from None
+
+                # Keep provider error bodies and request details out of logs.
+                raise TransientJobError("Gemini request failed") from None
+
+        # The loop always returns or raises; this guard protects future edits.
+        raise TransientJobError("Gemini request failed")
+
+    @staticmethod
+    def _classify_error(exc: Exception) -> tuple[int | None, int | None, bool]:
+        status = getattr(exc, "code", None)
+        if status is None:
+            status = getattr(exc, "status_code", None)
+        try:
+            status = int(status)
+        except (TypeError, ValueError):
+            status = None
+
+        if status is not None and 400 <= status < 500 and status not in (408, 429):
+            return None, status, False
+        if status in (408, 429) or (status is not None and status >= 500):
+            return status, None, False
+        timeout = (
+            isinstance(exc, TimeoutError)
+            or "timeout" in type(exc).__name__.lower()
         )
+        return None, None, timeout

@@ -42,7 +42,7 @@ from typing import Literal
 
 # SecretStr: hides sensitive values when the object is printed.
 # model_validator: allows validation of the complete Settings object.
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 # BaseSettings: reads configuration from environment variables and .env.
 # SettingsConfigDict: configures how Pydantic reads those values.
@@ -324,14 +324,16 @@ class Settings(BaseSettings):
     # Optional pinned embedding model revision.
     embedding_revision: str = ""
 
-    # Language model used for meeting analysis/summarization.
-    llm_id: str = "meta-llama/Llama-3.2-3B-Instruct"
+    # Hosted LLM provider used for minutes generation.
+    llm_provider: Literal["groq", "gemini"] = "groq"
+    groq_api_key: SecretStr = SecretStr("")
+    groq_model: str = "openai/gpt-oss-20b"
+    groq_request_timeout_seconds: int = Field(default=120, ge=1, le=600)
 
-    # Optional pinned LLM revision.
-    llm_revision: str = ""
-
-    # Whether 4-bit quantization is enabled.
-    llm_4bit: bool = True
+    # Gemini remains available as an optional hosted provider.
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_request_timeout_ms: int = Field(default=120_000, ge=1_000, le=600_000)
 
     # Whether models should be loaded during worker startup.
     preload_models: bool = True

@@ -151,7 +151,7 @@ WORKER_ROLE=maintenance celery -A app.worker.celery_app worker -Q maintenance -c
 celery -A app.worker.celery_app beat -l INFO
 ```
 Open http://localhost:8000, create an organisation, upload a recording. API docs: `/docs` (dev only).
-Accept the pyannote and Llama licences on Hugging Face and set `HF_TOKEN`.
+Set `GEMINI_API_KEY` for hosted minutes generation. Set `HF_TOKEN` and accept the Pyannote model licences on Hugging Face for speaker diarization/embedding models that require access.
 
 ### Production
 
@@ -178,7 +178,8 @@ To scale, run more `worker` containers (each takes one job at a time; the DB cla
 | `DEFAULT_RETENTION_HOURS` | 24 | tenants can override via `PATCH /api/admin/tenant` |
 | `MATCH_THRESHOLD`, `MATCH_MARGIN` | 0.35, 0.05 | **calibrate** |
 | `WHISPER_MODEL`, `WHISPER_LANGUAGE` | `medium.en`, `en` | use `medium`/`large-v3` for other languages |
-| `LLM_ID`, `*_REVISION` | Llama-3.2-3B-Instruct | pin revisions for reproducibility |
+| `GEMINI_API_KEY` | empty | required by the worker when minutes generation starts |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini Developer API model for minutes generation |
 | `FFMPEG_WRAPPER` | empty | e.g. `bwrap --unshare-all --ro-bind / / --dev /dev --tmpfs /tmp` |
 | `TRUSTED_PROXIES` | empty | IPs/CIDRs allowed to set `X-Forwarded-For`; empty = never trusted |
 | `UNDISPATCHED_GRACE_SECONDS` | 60 | a queued job never confirmed as published is re-sent after this |
@@ -250,7 +251,6 @@ See `docs/EVIDENCE.md` for the reproducible evidence and environment-dependent c
 Environment: `WHISPER_ID` → `WHISPER_MODEL` (faster-whisper model names), `JOB_TTL_HOURS` → `DEFAULT_RETENTION_HOURS`,
 `MAX_UPLOAD_MB` unchanged. Start with `uvicorn app.main:create_app --factory`. All endpoints now require login and the
 minutes are structured JSON (markdown is rendered on download). Your original design notes are kept in `docs/notes/`.
-The v1 default `LLM_ID` had a typo (`modeleta-llama/…`); it is fixed.
 
 
 ## Persistent speaker profiles
