@@ -19,6 +19,8 @@ def test_migration_matches_models(tmp_path):
 
     url = f"sqlite:///{tmp_path / 'm.db'}"
     os.environ["DATABASE_URL"] = url
+    os.environ["ENV"] = "dev"
+    os.environ["FORCE_HTTPS"] = "false"
     from app.core.config import get_settings
     get_settings.cache_clear()
 

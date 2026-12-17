@@ -40,6 +40,10 @@ def make_client(tmp_path, monkeypatch, peer=None, **overrides):
     url = f"sqlite:///{tmp_path / 'test.db'}"
     monkeypatch.setenv("DATABASE_URL", url)
     get_settings.cache_clear()
+    # Alembic loads settings in a separate module. Prevent the repository's
+    # deployment .env from overriding this isolated test database/config.
+    monkeypatch.setenv("ENV", "dev")
+    monkeypatch.setenv("FORCE_HTTPS", "false")
     command.upgrade(Config("alembic.ini"), "head")
     cfg = dict(database_url=url, data_dir=tmp_path / "data", bcrypt_rounds=4, log_json=False, env="dev",
                rl_login_per_min=5, max_media_seconds=60)

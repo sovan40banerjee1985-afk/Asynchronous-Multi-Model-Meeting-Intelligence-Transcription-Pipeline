@@ -142,13 +142,18 @@ class GroqLlm:
             max_new_tokens: int,
             stream: bool,
     ) -> dict[str, Any]:
-        return {
+        params = {
             "model": self.model,
             "messages": messages,
             "max_completion_tokens": max_new_tokens,
             "stream": stream,
             "reasoning_effort": "low",
         }
+
+        if stream:
+            params["stream_options"] = {"include_usage": True}
+
+        return params
 
     @staticmethod
     def _retry_delay(exc: Exception, attempt: int, status: int | None) -> float:

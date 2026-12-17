@@ -169,7 +169,9 @@ def test_paul_involvement_is_rejected_everywhere_and_named_in_the_warning():
     )
     out, rep = check(m, SD, LABELS)
     assert out.discussion_points == ["Customer support readiness"]
-    assert out.summary.startswith("No sufficiently")
+    # Every summary sentence was rejected, so the summary is rebuilt from the independently verified point only.
+    assert out.summary == "Discussion covered: Customer support readiness."
+    assert "Paul" not in out.summary
     assert any(n.startswith("Discussion point claim removed") and "Paul" in n for n in rep.notes)
     assert any(n.startswith("Summary claim removed") and "Paul" in n for n in rep.notes)
     assert _by_claim(rep, "named Paul").status == UNSUPPORTED
@@ -260,7 +262,8 @@ def test_hallucinated_names_numbers_decisions_and_owners_are_rejected():
     out, rep = check(m, SD, LABELS)
     assert out.discussion_points == ["Marketing materials are ready"]
     assert out.decisions == ["Launch is ready"]
-    assert out.summary.startswith("No sufficiently")
+    assert out.summary == "Decisions: Launch is ready. Discussion covered: Marketing materials are ready."
+    assert "Priya" not in out.summary and "40000" not in out.summary
     assert out.action_items[0].owner == "Not stated" and out.action_items[0].deadline == "Not stated"
     joined = " ".join(rep.notes)
     assert "40000" in joined and "Priya" in joined and "Berlin" in joined and "2" in joined
@@ -318,10 +321,19 @@ def test_split_claims_only_splits_where_both_sides_stand_alone():
 
 
 def test_optional_independent_judge_can_rescue_or_veto_but_never_override_hard_rules():
-    borderline = "The promo launch kit was shipped to legal."
-    out, _ = check(Minutes(borderline), SD, LABELS)
+    scattered = "The promo launch kit was shipped to legal."
+    out, _ = check(Minutes(scattered), SD, LABELS)
     assert out.summary.startswith("No sufficiently")                      # weak without a judge
-    out, rep = check(Minutes(borderline), SD, LABELS, judge=lambda c, e: "entails")
+    # Its words are spread over unrelated sentences, so no single transcript sentence is its evidence: even a judge
+    # that says "entails" to everything cannot lift it (the judge advises; it never invents evidence).
+    out, rep = check(Minutes(scattered), SD, LABELS, judge=lambda c, e: "entails")
+    assert out.summary.startswith("No sufficiently") and "not accepted" in rep.findings[0].reason
+    # A genuine borderline paraphrase, with one sentence behind it, is lifted by the judge.
+    tr = "[00:00-00:10] SPEAKER_00: Paul is sorting out the open problem with the checkout page this week."
+    borderline = "Paul's involvement in resolving an outstanding issue"
+    out, _ = check(Minutes(borderline), tr, LABELS)
+    assert out.summary.startswith("No sufficiently")
+    out, rep = check(Minutes(borderline), tr, LABELS, judge=lambda c, e: "entails")
     assert out.summary == borderline and rep.findings[0].status == PARAPHRASE
     out, rep = check(Minutes(MARKETING), SD, LABELS, judge=lambda c, e: "contradicts")
     assert rep.findings[0].status == CONTRADICTED

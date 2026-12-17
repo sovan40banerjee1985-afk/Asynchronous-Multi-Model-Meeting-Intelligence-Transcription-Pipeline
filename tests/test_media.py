@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 import pytest
@@ -124,8 +125,11 @@ def test_subprocess_timeout_kills_whole_process_group(tmp_path):
     marker = tmp_path / "survived"
     lim = MediaLimits(timeout_s=1, cpu_s=60, memory_mb=4096)
     t0 = time.time()
+    code = ("import subprocess,sys,time; "
+            "subprocess.Popen([sys.executable,'-c',\"import time,pathlib; time.sleep(4); pathlib.Path(sys.argv[1]).touch()\",sys.argv[1]]); "
+            "time.sleep(30)")
     with pytest.raises(MediaError) as e:
-        run_sandboxed(["sh", "-c", f"(sleep 4; touch {marker}) & sleep 30"], lim)
+        run_sandboxed([sys.executable, "-c", code, str(marker)], lim)
     assert "time limit" in str(e.value) and time.time() - t0 < 5
     time.sleep(4.5)
     assert not marker.exists()  # the grandchild was killed too
@@ -134,15 +138,16 @@ def test_subprocess_timeout_kills_whole_process_group(tmp_path):
 def test_child_environment_is_scrubbed(tmp_path):
     os.environ["JWT_SECRET"] = "super-secret-value"
     try:
-        r = run_sandboxed(["env"], LIM)
+        r = run_sandboxed([sys.executable, "-c", "import os; print('PATH=' + os.environ['PATH'])"], LIM)
     finally:
         del os.environ["JWT_SECRET"]
     assert "super-secret-value" not in r.stdout and "JWT_SECRET" not in r.stdout
     assert "PATH=" in r.stdout
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX CPU rlimits are not available on Windows")
 def test_cpu_rlimit_is_enforced(tmp_path):
     lim = MediaLimits(timeout_s=20, cpu_s=1, memory_mb=4096)
     t0 = time.time()
-    r = run_sandboxed(["sh", "-c", "while :; do :; done"], lim)
+    r = run_sandboxed([sys.executable, "-c", "while True: pass"], lim)
     assert r.returncode != 0 and time.time() - t0 < 10  # killed by SIGXCPU long before the wall timeout

@@ -242,9 +242,10 @@ def run_sandboxed(
             # Set the working directory.
             cwd=str(cwd) if cwd else None,
 
-            # Create a separate process group/session.
-            # This allows the entire process group to be killed.
-            start_new_session=True,
+            # POSIX sessions permit group termination. On Windows create a
+            # process group; timeout cleanup uses taskkill /T for its tree.
+            start_new_session=(os.name == "posix"),
+            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
 
             # Return text rather than bytes.
             text=True,
@@ -267,9 +268,16 @@ def run_sandboxed(
         )
 
     except subprocess.TimeoutExpired:
-        # Kill the entire process group if execution times out.
-        with _suppress():
-            os.killpg(proc.pid, signal.SIGKILL)
+        # Kill the complete process tree where the platform supports it.
+        if os.name == "posix":
+            with _suppress():
+                os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            with _suppress():
+                proc.kill()
 
         # Reap the process and collect remaining output.
         proc.communicate()

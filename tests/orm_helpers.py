@@ -39,6 +39,8 @@ def migrate(tmp_path: Any, monkeypatch: Any) -> str:
 
     url = f"sqlite:///{tmp_path / 'orm.db'}"
     monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("ENV", "dev")
+    monkeypatch.setenv("FORCE_HTTPS", "false")
     get_settings.cache_clear()
     command.upgrade(Config("alembic.ini"), "head")
     return url

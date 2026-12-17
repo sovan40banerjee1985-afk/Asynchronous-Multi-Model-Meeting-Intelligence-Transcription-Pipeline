@@ -20,11 +20,14 @@ It does not prove a claim is true.
 # faithfulness means: Did the AI write something that is actually supported by what people said ?
 
 import copy
+import logging
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
 from app.domain.minutes import NOT_STATED, ActionItem, Minutes
+
+log = logging.getLogger(__name__)
 
 
 # it's a complied regular expression object
@@ -168,6 +171,8 @@ def _words(text: str) -> list[str]:
 
 STRONG_SUPPORT = 0.75          # support at/above this, on exact wording, is "direct" evidence
 BORDERLINE_SUPPORT = 0.35      # below WEAK_SUPPORT but above this, an independent judge (if any) may rescue a claim
+JUDGE_EVIDENCE_LIMIT = 700     # characters of literal transcript text handed to the judge as its premise
+MAX_JUDGE_CANDIDATES = 3       # evidence passages tried per borderline claim (window + best sentences)
 
 DIRECT = "direct"                  # claim's own wording is in the transcript
 PARAPHRASE = "paraphrase"          # supported, but through stems/synonyms or only partial wording
@@ -254,6 +259,12 @@ _COMMIT_EVIDENCE = re.compile(
     r"\b(?:agree[ds]?|decid(?:e|ed)|we['\u2019]ll|i['\u2019]ll|will|yes|deal|commit(?:ted)?|promis(?:e|ed)|approved|"
     r"assign(?:ed)?|let['\u2019]s\s+(?!(?:revisit|discuss|talk|sync|think|circle|check|look|come|table|park|wait|"
     r"review|follow|see|hold)\b)\w+)",
+    re.IGNORECASE,
+)
+# A topical sentence that only proposes or floats something. "Sam should review it" is not "Sam agreed to review it".
+_SUGGESTION = re.compile(
+    r"\b(?:should|could|might|maybe|perhaps|consider|suggest(?:s|ed)?|propos(?:e|es|ed)|how about|what about|ought to|"
+    r"wonder(?:ing)?|if we)\b",
     re.IGNORECASE,
 )
 _AUX = frozenset(_words("is are was were will has have had been being can should would must"))
@@ -376,6 +387,11 @@ def _sent_end(text: str, i: int) -> int:
     return min(ends) + 1 if ends else len(text)
 
 
+def _clip(text: str, limit: int = 260) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+
+
 @dataclass
 class ClaimFinding:
     """What the checker concluded about one claim, with the transcript text it relied on."""
@@ -386,6 +402,11 @@ class ClaimFinding:
     evidence: str
     reason: str
     removed: bool
+    # Diagnostics (additive, defaulted so existing constructors keep working). None of these hold transcript text.
+    decision: str = ""                                          # "kept" | "removed"
+    missing: list[str] = field(default_factory=list)            # claim content words absent from the evidence window
+    unsupported_entities: list[str] = field(default_factory=list)   # names / numbers the transcript does not contain
+    judge: str | None = None                                    # independent judge verdict, None if not consulted
 
 
 @dataclass
@@ -404,10 +425,24 @@ class _Eval:
     negated: bool = False
     commit: bool = False
     kind: str = ""                           # why it was rejected: entity | weak | speech_act | contradicted
+    judge: str | None = None                 # verdict of the independent judge, if it was consulted
 
     @property
     def ok(self) -> bool:
         return self.status in (DIRECT, PARAPHRASE)
+
+
+@dataclass(frozen=True)
+class _Cand:
+    """One passage of the transcript a claim might rest on. Always literal transcript text, never generated text."""
+    premise: str      # what the judge is shown
+    core: str         # the single sentence the claim is compared with by the hard rules
+    context: str      # core plus its neighbouring sentences, for the question/commitment rule
+
+    @property
+    def single(self) -> bool:
+        """The judge was shown exactly one sentence, so its verdict can be tied to that sentence."""
+        return self.premise == _clip(self.core, JUDGE_EVIDENCE_LIMIT)
 
 
 class _Transcript:
@@ -497,36 +532,56 @@ class _Transcript:
             return self._absence(ev, norm, topic, content)
 
         # 3. enough word support? A judge may only (a) veto, or (b) lift a claim out of the borderline band. Rescue
-        #    never returns early: the contradiction and question-only rules below still apply to rescued claims.
-        verdict = self._ask(judge, text, ev.evidence)
+        #    never returns early: the entity-in-evidence, contradiction and question-only rules below still apply.
+        #    The judge is shown literal transcript passages chosen for this claim (see _candidates), not just the
+        #    lexical window, and is not consulted at all below BORDERLINE_SUPPORT (nothing it said could matter).
+        verdict, cand = self._judge_claim(judge, text, span, norm=norm, topic=topic, w=w, support=support)
+        ev.judge = verdict
         if verdict == "contradicts":
             ev.status, ev.kind = CONTRADICTED, "contradicted"
             ev.reason = "an independent judge found the transcript contradicts it"
+            if cand is not None:
+                ev.evidence = _clip(cand.core)
             return ev
         rescued = False
         if support < WEAK_SUPPORT:
-            if verdict == "entails" and support >= BORDERLINE_SUPPORT:
-                rescued = True
+            if verdict == "entails" and cand is not None and support >= BORDERLINE_SUPPORT:
+                rescued = True                                  # provisional: the rules below still decide
             else:
                 ev.status, ev.kind = UNSUPPORTED, "weak"
                 ev.reason = f"weakly supported by the transcript ({support:.0%} of its key words found together)"
                 return ev
 
-        # 4. contradiction: same words, opposite meaning
-        why = "" if not statement or set(toks) & _MODALS else self._contradiction(ev, norm, topic, w)
+        # 4. contradiction: same words, opposite meaning (also against the sentence a rescue relied on)
+        why = ""
+        if statement and not set(toks) & _MODALS:
+            why = self._contradiction(ev, norm, topic, w)
+            if not why and rescued and cand is not None:
+                why = self._contradiction(ev, norm, topic, w, sent=cand.core)
         if why:
             ev.status, ev.kind, ev.reason = CONTRADICTED, "contradicted", why
             return ev
 
         # 5. "agreed/decided/will ..." with only a question as evidence
-        if ev.commit and self._question_only(span, topic):
+        if ev.commit and (self._question_only(span, topic)
+                          or (rescued and cand is not None and self._question_only(None, topic, context=cand.context))):
             ev.status, ev.kind = UNSUPPORTED, "speech_act"
             ev.reason = ("claims an agreement or commitment, but the transcript only shows a question or "
                          "suggestion about it")
             return ev
 
+        if rescued and cand is not None:
+            refusal = self._rescue_refusal(ev, toks, norm, w, cand)
+            if refusal:
+                ev.status, ev.kind = UNSUPPORTED, "weak"
+                ev.reason = (f"weakly supported by the transcript ({support:.0%} of its key words found together); "
+                             f"the judge's entailment was not accepted because {refusal}")
+                return ev
+            ev.evidence = _clip(cand.core)                      # the passage the judge actually entailed it from
         if rescued:
-            ev.status, ev.reason = PARAPHRASE, "weak word overlap, confirmed by an independent judge"
+            ev.status = PARAPHRASE
+            ev.reason = (f"weak word overlap ({support:.0%}), but an independent judge confirmed that a transcript "
+                         "sentence entails it")
         elif exact >= STRONG_SUPPORT:
             ev.status, ev.reason = DIRECT, "its wording appears in the transcript"
         else:
@@ -549,8 +604,85 @@ class _Transcript:
         want = set(topic)
         return max(sents, key=lambda s: len(want & _norm_content(s)), default="")
 
-    def _contradiction(self, ev: _Eval, norm: Sequence[str], topic: Sequence[str], w: dict[str, float]) -> str:
-        sent = self._best_sentence(_best_window(norm, self.pos_norm, w)[1], topic)
+    def _candidates(
+        self, span: tuple[int, int] | None, norm: Sequence[str], topic: Sequence[str], w: dict[str, float]
+    ) -> list[_Cand]:
+        """Transcript passages the claim could rest on: the lexical window first, then the sentences that share the
+        most (weighted) topic words with it, wherever they are. A paraphrase's evidence is a sentence, and the
+        window that maximises word hits is not always that sentence. Every passage is literal transcript text."""
+        out: list[_Cand] = []
+        window = self.excerpt(span, limit=JUDGE_EVIDENCE_LIMIT)
+        if window:
+            out.append(_Cand(window, self._best_sentence(span, topic) or window, self.excerpt(span, pad=1, limit=2000)))
+        uniq = set(norm)
+        total = sum(w.get(t, 1.0) for t in uniq) or 1.0
+        scored = []
+        for i, ns in enumerate(self.sent_norm):
+            if not any(t in ns and t not in _FRAMING for t in uniq):
+                continue                                        # no anchor word: nothing ties this sentence to the claim
+            scored.append((sum(w.get(t, 1.0) for t in uniq if t in ns) / total, -i, i))
+        for _, _, i in sorted(scored, reverse=True):
+            core = re.sub(r"\s+", " ", self.sents[i]).strip()
+            nearby = self.sents[max(i - 1, 0): i + 2]
+            cand = _Cand(_clip(core, JUDGE_EVIDENCE_LIMIT), core, re.sub(r"\s+", " ", " ".join(nearby)).strip())
+            if all(cand.core != c.core for c in out):
+                out.append(cand)
+            if len(out) >= MAX_JUDGE_CANDIDATES:
+                break
+        return out
+
+    def _judge_claim(
+        self, judge: ClaimJudge | None, text: str, span: tuple[int, int] | None, *, norm: Sequence[str],
+        topic: Sequence[str], w: dict[str, float], support: float,
+    ) -> tuple[str | None, _Cand | None]:
+        """Ask the independent judge about the passages this claim could rest on.
+
+        Any "contradicts" wins (a veto). "entails" counts only if no passage contradicts, and (because it may lift a
+        weak claim) only when it was given about a single sentence, so the name/number/polarity rules can be applied to
+        the very sentence it relied on. Already-supported claims (>= WEAK_SUPPORT) are asked about the lexical window
+        only, since the judge can only veto them.
+        """
+        if judge is None or support < BORDERLINE_SUPPORT:
+            return None, None
+        cands = self._candidates(span, norm, topic, w)
+        if support >= WEAK_SUPPORT:
+            cands = cands[:1]
+        entailing, answered = None, False
+        for c in cands:
+            v = self._ask(judge, text, c.premise)
+            answered = answered or v is not None
+            if v == "contradicts":
+                return v, c
+            if v == "entails" and entailing is None and c.single:
+                entailing = c
+        if entailing is not None:
+            return "entails", entailing
+        return ("neutral" if answered else None), None
+
+    @staticmethod
+    def _rescue_refusal(
+        ev: _Eval, toks: Sequence[str], norm: Sequence[str], w: dict[str, float], cand: _Cand
+    ) -> str:
+        """Why a judge's "entails" may not lift this borderline claim ("" if it may). The judge cannot invent
+        evidence: the claim's numbers and names must be in the very passage it relied on, and polarity must agree."""
+        uniq = set(norm)
+        have_sent = _norm_content(cand.core)
+        if sum(w.get(t, 1.0) for t in uniq if t in have_sent) / (sum(w.get(t, 1.0) for t in uniq) or 1.0) < BORDERLINE_SUPPORT:
+            return "that sentence shares too little of the claim's wording to be its evidence"
+        have = _toks(cand.core)
+        have_norm = {_norm(t) for t in have}
+        if {t for t in toks if t.isdigit()} - set(have):
+            return "a number in the claim is not in that passage"
+        if any(n not in have_norm for n in ev.names):
+            return "a name in the claim is not in that passage"
+        if _polarity(cand.core) != ev.negated:
+            return "the passage and the claim differ in polarity (negation)"
+        return ""
+
+    def _contradiction(
+        self, ev: _Eval, norm: Sequence[str], topic: Sequence[str], w: dict[str, float], sent: str = ""
+    ) -> str:
+        sent = sent or self._best_sentence(_best_window(norm, self.pos_norm, w)[1], topic)
         if not sent:
             return ""
         sent_norm = _norm_content(sent)
@@ -567,8 +699,8 @@ class _Transcript:
                     return f'the transcript uses the opposite meaning ("{sent.strip()[:120]}")'
         return ""
 
-    def _question_only(self, span: tuple[int, int] | None, topic: Sequence[str]) -> bool:
-        context = self.excerpt(span, pad=1, limit=2000)
+    def _question_only(self, span: tuple[int, int] | None, topic: Sequence[str], context: str = "") -> bool:
+        context = context or self.excerpt(span, pad=1, limit=2000)
         sents = [s for s in _SENT_SPLIT.split(context) if s.strip()]
         want = set(topic)
         overlaps = [(len(want & _norm_content(x)), x) for x in sents]
@@ -576,9 +708,16 @@ class _Transcript:
         if best < min(2, len(want)):
             return False
         topical = [x for n, x in overlaps if n == best]
-        if not all(x.rstrip().endswith("?") for x in topical):
+        if not all(x.rstrip().endswith("?") or _SUGGESTION.search(x) for x in topical):
             return False
-        return not _COMMIT_EVIDENCE.search(context)
+        if _COMMIT_EVIDENCE.search(context):
+            return False
+        # The agreement may come a few turns after the question/suggestion: look wherever the topic is spoken about.
+        need = min(2, len(want))
+        for i, ns in enumerate(self.sent_norm):
+            if len(want & ns) >= need and _COMMIT_EVIDENCE.search(" ".join(self.sents[max(i - 1, 0): i + 2])):
+                return False
+        return True
 
     def _absence(self, ev: _Eval, norm: Sequence[str], topic: Sequence[str], content: Sequence[str]) -> _Eval:
         """'No plan was stated': fine if the topic was raised but never settled; wrong if it was agreed."""
@@ -680,10 +819,12 @@ def _note(section: str, claim: str, ev: _Eval) -> str:
 def _reappears(ev: _Eval, rej: _Eval, speakers: frozenset[str] = frozenset()) -> bool:
     """Is `ev` the same unsupported claim as `rej`, reworded? Shares the part that made `rej` unsupported."""
     shared = len(ev.toks & rej.toks)
-    # The same outsider (Paul) doing the same thing, in any section, however it is worded. Speakers are participants,
-    # so mentioning one is not evidence that two claims are the same claim.
-    people = (ev.names & rej.names) - speakers
-    if people and rej.kind in ("entity", "weak") and len((ev.toks & rej.toks) - people) >= 1:
+    # The same outsider (Paul) doing the same thing, in any section, however it is worded. Only a name the transcript
+    # never contains makes the claim itself unpublishable; a person who IS in the transcript (a speaker, or someone
+    # mentioned) whose claim was merely weak or had a bad number is not a reason to remove other claims about them.
+    unseen = frozenset(_norm(n) for n in rej.entities)
+    people = (ev.names & rej.names & unseen) - speakers
+    if people and rej.kind == "entity" and len((ev.toks & rej.toks) - people) >= 1:
         return True
     if rej.kind == "speech_act":
         return ev.commit and shared >= 2
@@ -772,9 +913,22 @@ def check(
         keep = u.ev.ok
         if u.ev.scored:
             scores.append(u.ev.support)
-        findings.append(ClaimFinding(u.section, u.text, u.ev.status, u.ev.support, u.ev.evidence, u.ev.reason, not keep))
+        findings.append(ClaimFinding(
+            u.section, u.text, u.ev.status, u.ev.support, u.ev.evidence, u.ev.reason, not keep,
+            decision="kept" if keep else "removed",
+            missing=sorted(u.ev.missing),
+            unsupported_entities=sorted(u.ev.entities),
+            judge=u.ev.judge,
+        ))
         if not keep:
             notes.append(_note(u.section, u.text, u.ev))
+            # Structured and free of transcript/claim text: enough to tell *why* without leaking meeting content.
+            log.info("faithfulness claim removed", extra={
+                "claim_section": u.section, "claim_status": u.ev.status, "claim_kind": u.ev.kind or u.ev.status,
+                "claim_support": round(u.ev.support, 3), "claim_chars": len(u.text),
+                "claim_missing_words": len(u.ev.missing), "claim_unseen_entities": len(u.ev.entities),
+                "claim_judge": u.ev.judge,
+            })
 
     for u in (*discussion, *decisions):
         report_unit(u)
@@ -804,9 +958,24 @@ def check(
         # Sentences were dropped, so the survivor may lean on removed context
         # ("The discussion then shifted to ..."). Make it stand on its own.
         kept_sentences[0] = _strip_dangling_opener(kept_sentences[0])
-    out.summary = " ".join(kept_sentences) or (
-        "No sufficiently transcript-supported summary could be generated."
-    )
+    out.summary = " ".join(kept_sentences)
+    if not out.summary:
+        # Every summary sentence was rejected (or the summary was empty). Rather than publish nothing, reuse only
+        # claims that independently passed the same evidence check in other sections; no new wording is invented.
+        verified_decisions = [u.text for u in decisions if u.ev.ok]
+        verified_points = [u.text for u in discussion if u.ev.ok][:3]
+        parts = []
+        if verified_decisions:
+            parts.append("Decisions: " + "; ".join(t.strip().rstrip(".") for t in verified_decisions) + ".")
+        if verified_points:
+            parts.append("Discussion covered: " + "; ".join(t.strip().rstrip(".") for t in verified_points) + ".")
+        rejected_for_real = any(not u.ev.ok and u.ev.status != PLACEHOLDER for sent in summary for u in sent)
+        if parts and rejected_for_real:
+            out.summary = " ".join(parts)
+            notes.append("Summary was rebuilt from independently verified decisions and discussion points because "
+                         "no summary sentence could be verified against the transcript.")
+        else:
+            out.summary = "No sufficiently transcript-supported summary could be generated."
 
     # Owners and deadlines are independently normalized and checked.
     for a in valid_actions:
