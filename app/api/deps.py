@@ -234,26 +234,19 @@ def rate_limit_user(
     return dep
 
 
-# Creates an audit service using the DB sessions
 def get_audit(db: Session = Depends(get_db)) -> AuditService:
-    # Construct an AuditService using the current database session.
-    # It can then write audit records through this session.
     return AuditService(db)
 
 
-# Creates an authentication service with its required dependencies
 def get_auth_service(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     audit: AuditService = Depends(get_audit)
 ) -> AuthService:
 
-    # Build AuthService with all its required collaborators.
-    # The service doesn't need to know how FastAPI dependencies work.
     return AuthService(db, settings, audit)
 
 
-# Create a job service with its required dependencies
 def get_job_service(
     request: Request,
     db: Session = Depends(get_db),

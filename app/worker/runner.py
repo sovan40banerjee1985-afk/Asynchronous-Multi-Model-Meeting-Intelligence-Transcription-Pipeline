@@ -196,7 +196,6 @@ class _Heartbeat(threading.Thread):
 
                 # If no row was updated, this worker no longer owns the job.
                 if not ok:
-                    # we are suspending the worker we can say
                     self.superseded.set()
                     return
 
@@ -226,7 +225,6 @@ class JobContext:
     def tick(self, *, force: bool = False) -> None:
         # Stop if another worker has taken ownership of this job.
 
-        # this one stoping the worker if it's doesn't have any job to do
         if self.hb.superseded.is_set():
             raise JobSuperseded()
 
@@ -328,9 +326,6 @@ def timed(stage: Stage) -> Iterator[None]:
             time.monotonic() - t0
         )
 
-# after changing the job from QUEUED we hit this one like after dispatches it to Celery
-# from here rest of the works happens
-# extract audio , runs diarization and transcription , generates meeting minutes and checks faithfulness
 class JobRunner:
     def __init__(self, res: Resources, ml: ModelRegistry) -> None:
         self.res, self.ml = res, ml

@@ -1,12 +1,6 @@
 """Optional Sentry + OpenTelemetry. Both are no-ops unless configured, and never crash startup."""
 from __future__ import annotations
 
-# this file handles error tracking ans distributed tracing 
-
-# using two tools
-# 1. Sentry: Finds and reports application error and exceptions
-# 2. OpenTelemetry (OTel)= Tracks how requests and background jobs travel through different compontents and measure s where time is spent
-
 """Optional Sentry + OpenTelemetry.
 Both are no-ops unless configured, and never crash startup.
 """
@@ -20,13 +14,6 @@ from app.core.config import Settings
 log = logging.getLogger(__name__)
 
 
-# Problm it solves: we need to know when our deployed application crashes or encounters unexpected errors
-# With Sentry things we will gets:
-# 1. Exception type and messges
-# 2. Stack trace
-# 3. Application environment
-# 4. Relevant request context
-# 5. SQLAlchemy-related error context
 def init_sentry(settings: Settings, *, worker: bool = False) -> None:
     """Initialize Sentry error monitoring."""
 
@@ -72,10 +59,6 @@ def init_sentry(settings: Settings, *, worker: bool = False) -> None:
         # Monitoring failure must not prevent the application from starting.
         log.exception("sentry init failed; continuing without it")
 
-# Problem its solves:Prevent sensitive request information from being sent to Sentry
-# This MOM application handles potentially private meeting information
-
-# This important cos request bodies might contain transcripts, meeting content or other sensitive informtion
 def _scrub(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     """Remove sensitive request information from Sentry events."""
 
@@ -100,15 +83,6 @@ def _scrub(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None
     return event
 
 
-# Problem it solves: Helps identify where requests and background jobs spend their time
-# OpenTelemetry can create traces and spans around these operations , helping us to identify where delays occur
-# this one handles four things like time
-# 1. FastAPI  --- > Incoming HTTP requests
-# 2. SQLAlchemy   ----> Database operations
-# 3. Redis   ----> Redis operations
-# 4. Celery   ----> background task execution
-
-# it sends trace data through an OTLP exporter to a compatible observability backedn
 def init_otel(
     settings: Settings,
     *,

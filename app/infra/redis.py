@@ -1,13 +1,8 @@
 
-# this is Redis connection factory
-# responsibitly -> create Redis cleints for application that use synchronous or asynchromous Python code
-
 from __future__ import annotations
 
-# Import the synchronous Redis client.
 import redis
 
-# Import the asynchronous Redis client.
 import redis.asyncio as aredis
 
 
@@ -48,4 +43,3 @@ def make_async_redis(url: str) -> aredis.Redis:
     )
 
 
-# production idea -> THese functions crete Redis client objects; they don't explicitly verify that Redis is reachable. you should manage their lifecycle, reuse the cleints rathen than creating one per request and cloe them during application shutdown ( aclose() for async cleint and close() for sync client )

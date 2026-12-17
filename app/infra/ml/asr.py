@@ -4,34 +4,24 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-# Iterator represents a sequence of values produced one at a time.
 
 from pathlib import Path
-# Path represents the location of an audio file.
 
 from typing import Any
-# Any allows flexible configuration object types.
 
 from app.domain.entities import Word
-# Word is your project's data structure for an individual recognised word.
 
-# its job is to take an audio file and convert speech into individual words with timestamps and confident probalities
 
 class WhisperAsr:
     """Wrapper around Faster-Whisper for speech recognition."""
 
 
-    # Loads and config the Whisper speech recognition model
     def __init__(self, cfg: Any, device: str) -> None:
-        # cfg: application configuration containing Whisper settings.
-        # device: where the model will run, such as "cpu" or "cuda".
-
         from faster_whisper import WhisperModel
         # Import WhisperModel only when this class is initialized.
         # This avoids loading the library when it is not needed.
 
         kwargs: dict[str, Any] = {}
-        # Additional optional model configuration arguments.
 
         if cfg.whisper_revision:
             kwargs["revision"] = cfg.whisper_revision

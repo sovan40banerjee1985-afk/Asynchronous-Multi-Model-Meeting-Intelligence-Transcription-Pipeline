@@ -343,7 +343,6 @@ class JobService:
 
             # it means the job should only move to QUEUED if it's current state is UPLOADING.
 
-            # this is here we are using Database transaction
             moved = self.repo.transition(
                 job_id,
                 JobStatus.QUEUED,

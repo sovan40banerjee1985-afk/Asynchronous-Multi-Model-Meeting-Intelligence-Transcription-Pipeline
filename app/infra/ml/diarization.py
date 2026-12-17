@@ -1,17 +1,12 @@
 
-# Its job is to ideentify who spoke when in an audio recording
-
 
 from __future__ import annotations
 
 from pathlib import Path
-# Path represents the location of an audio file.
 
 from typing import Any
-# Any allows flexible configuration object types.
 
 from app.domain.entities import Turn
-# Turn represents a speaker's speaking interval.
 
 
 # Builds the correct Hugging Face model identifier
@@ -36,16 +31,7 @@ def pretrained_id(model_id: str, revision: str) -> str:
 class Diarizer:
     """Loads and runs the Pyannote speaker diarization pipeline."""
 
-    # Loads and config the speaker diarization model
-    # this performs five operations:
-    # 1. Imports PyTorch and Pyannote
-    # 2. Retrieves the Hugging Face authentication token
-    # 3. Builds the model identifier
-    # 4. Downloads or loads the pretrained diarization pipeline
-    # 5. Moves the model to the requsted CPU or GPU device
     def __init__(self, cfg: Any, device: str) -> None:
-        # cfg: Application configuration.
-        # device: Execution device, such as "cpu" or "cuda".
 
         import torch
         # PyTorch is used to configure the model's execution device.

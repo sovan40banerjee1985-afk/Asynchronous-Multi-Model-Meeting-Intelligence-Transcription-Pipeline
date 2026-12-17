@@ -18,46 +18,31 @@ from celery import Celery
 
 from app.core.config import get_settings
 
-# Load application configuration.
 settings = get_settings()
 
-# Create the Celery application.
-# "mom" is the Celery application name.
-# broker specifies Redis as the message broker.
-# include tells Celery where task definitions are located.
 celery_app = Celery(
     "mom",
     broker=settings.redis_url, # config redis as message broker
     include=["app.worker.tasks"], # Tells Celery where our task definitions are located
 )
 
-# Configure Celery behavior.
 celery_app.conf.update(
 
-    # Serialize task arguments as JSON.
     task_serializer="json",
 
-    # Accept only JSON messages.
     accept_content=["json"],
 
-    # Use UTC for scheduling and task timestamps.
     timezone="UTC",
     enable_utc=True,
 
-    # Do not store Celery task results.
     # PostgreSQL is the source of truth for job status and results.
     task_ignore_result=True,
 
-    # Default queue for tasks without an explicit route.
     task_default_queue="mom",
 
-    # Route different tasks to different queues.
     task_routes={
-        # Audio processing goes to the GPU worker queue.
         "mom.process_job": {"queue": "mom"},
 
-        # Maintenance tasks go to a separate queue.
-        # separate queue to handle different types of jobs
         "mom.recover_jobs": {"queue": "maintenance"},
         "mom.purge_expired": {"queue": "maintenance"},
         "mom.cleanup_orphans": {"queue": "maintenance"},
@@ -70,7 +55,6 @@ celery_app.conf.update(
     # Reject and requeue a task if its worker process is lost.
     task_reject_on_worker_lost=True,
 
-    # Each worker process reserves only one task at a time.
     worker_prefetch_multiplier=1,
 
     # Redis visibility timeout.
@@ -80,10 +64,8 @@ celery_app.conf.update(
         "visibility_timeout": settings.job_max_seconds + 1800
     },
 
-    # Retry broker connection when a worker starts.
     broker_connection_retry_on_startup=True,
 
-    # Disable Celery task event publishing.
     worker_send_task_events=False,
 
     # Schedule periodic maintenance tasks using Celery Beat.

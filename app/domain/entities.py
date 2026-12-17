@@ -10,28 +10,11 @@ This module defines common enums, constants, and data structures
 used by different parts of the MOM application.
 """
 
-# Allows forward references in type annotations.
-
-# defines the plain data types shared across different layers 
-
-# its purpose is to provide a common structure for representing:
-# 1. Job statuses
-# 2. Processing stages
-# 3. Speaker turns
-# 4. Recognized words
-# 5. Transcript segments
-# 6. Speaker identification results
-
-# this file -> telling us job status and progressing and stage of the job
-
-# dataclass automatically generates methods such as __init__.
 from dataclasses import dataclass
 
-# StrEnum creates enum values that also behave like strings.
 from enum import StrEnum
 
 
-# Default speaker label used when the actual speaker is unknown.
 UNKNOWN_SPEAKER = "UNKNOWN"
 
 

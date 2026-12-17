@@ -46,7 +46,6 @@ def _get_runner():  # type: ignore[no-untyped-def]
     return _runner
 
 
-# adding max_retries and backoff
 @celery_app.task(
     name="mom.process_job",
     bind=True,
@@ -138,7 +137,6 @@ def register_speaker_profile(
             db.commit()
 
     finally:
-        # deleting the raw nd wav file
         secure_delete(raw, r.settings.secure_delete_passes)
         secure_delete(wav, r.settings.secure_delete_passes)
 
@@ -163,7 +161,6 @@ def cleanup_orphans_task() -> int:
     return cleanup_orphans(r.session_factory, r.storage)
 
 
-# ---------------------------------------------------------------------- lifecycle
 def _health_loop(stop: threading.Event) -> None:
     res = get_resources()
     key = f"mom:worker:{WORKER_ID}"

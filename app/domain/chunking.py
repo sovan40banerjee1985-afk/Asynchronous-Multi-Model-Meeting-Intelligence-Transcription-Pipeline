@@ -6,31 +6,14 @@ Turn-aware chunking for long transcripts, with overlapping context
 between chunks.
 """
 
-# handles turn-aware chunking of long transcripts 
-# its purpose is to divide a long meeting transcript into samller pieces while:
-# 1. Keeping speaker labels and transcript context
-# 2. Respecting token limit
-# 3. Splitting oversized transcript lines
-# 4. Preverving sentence boundaries where possible
-# 5. Repeating some previous content between chunks to maintain context
-
-# this is useful when sending long meeting transcripts to an LLM, cos models have token limits
-
-# Allows forward references in type annotations.
-
 # Regular expressions for identifying speaker prefixes and sentence boundaries.
 import re
 
-# Callable represents a function that can be passed as an argument.
-# Sequence represents ordered collections such as lists and tuples.
 from collections.abc import Callable, Sequence
 
-# dataclass automatically generates methods such as __init__.
 from dataclasses import dataclass
 
 
-# A function that accepts text and returns its token count.
-# Example: count_tokens("Hello world") -> 2
 CountTokens = Callable[[str], int]
 
 

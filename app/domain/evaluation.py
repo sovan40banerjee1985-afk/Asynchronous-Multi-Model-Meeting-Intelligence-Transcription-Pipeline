@@ -294,11 +294,6 @@ def diarization_error_rate(
 # ================================================================
 
 
-# Purpose: Stores one speaker-identification test case
-# things it stores:
-# 1. true_name: The actual speaker's identity
-# 2. scores: Similarity scores against enrolled speakers
-# Store one speaker-identification test sample.
 @dataclass(frozen=True)
 class IdTrial:
 
@@ -310,7 +305,6 @@ class IdTrial:
     scores: Mapping[str, float]
 
 
-# Decides whether a voice matches an entolled person
 # Apply the speaker-identification decision rules.
 def decide(
     scores: Mapping[str, float],
@@ -344,15 +338,6 @@ def decide(
     return best_name, "matched"
 
 
-# Purpose: Stores the evalution results for speaker identification
-# it stores:
-# 1. Correct identifications
-# 2. Wrong identifications
-# 3. Unmatched speakers
-# 4. False acceptances
-# 5. Correct rejections
-# 6. Error rates and precision
-# Store speaker-identification evaluation results.
 @dataclass(frozen=True)
 class IdentificationReport:
 
@@ -463,7 +448,6 @@ class IdentificationReport:
         }
 
 
-# Measures correct and incorrect speaker identities
 # Evaluate identification results against actual speaker identities.
 def evaluate_identification(
     trials: Iterable[IdTrial],
@@ -569,13 +553,6 @@ def pick_operating_point(
 # ================================================================
 
 
-# Purpose: Stores one human-verified action item
-# it stores:
-# 1. action: What task needs to be completed
-# 2. owner: Who is responsible
-# 3. deadline: When it must be completed
-
-# Store one human-verified action item.
 @dataclass(frozen=True)
 class GoldActionItem:
 
@@ -589,15 +566,6 @@ class GoldActionItem:
     deadline: str = NOT_STATED
 
 
-# Purpose: Stores the complete human-verified reference data for one meeting
-# it stores:
-# 1. Meeting ID
-# 2. Attendees
-# 3. Decisions
-# 4. Action items
-# 5. Discussion points
-# 6. Traps ( things discussed but not actually decided )
-# Store the human-verified reference data for one meeting.
 @dataclass(frozen=True)
 class GoldCase:
 
@@ -638,7 +606,6 @@ class GoldCase:
         )
 
 
-# Measures similarity between statements
 # Calculate token-based F1 similarity between two statements.
 def token_f1(a: str, b: str) -> float:
 
@@ -663,7 +630,6 @@ def token_f1(a: str, b: str) -> float:
     # Calculate the F1 score.
     return 2 * p * r / (p + r)
 
-# Matches AI output with reference statements
 # Match AI predictions against verified reference statements.
 def match_items(
     pred: Sequence[str],
@@ -697,11 +663,6 @@ def match_items(
     ]
 
 
-# Purpose: Stores three evaluation metrics
-# 1. precision
-# 2. recall
-# 3. f1
-# Store precision, recall and F1 scores.
 @dataclass(frozen=True)
 class PRF:
 
@@ -741,16 +702,6 @@ class PRF:
         return cls(round(p, 4), round(r, 4), round(f, 4))
 
 
-# Purpose: Stores the complete evalution result for one meeting 
-# it stores:
-# 1. Decision scores
-# 2. Action-item scores
-# 3. Attendee scores
-# 4. Owner and deadline accuracy
-# 5. Hallucianted information
-# 6. Missing decisions and tasks
-# 7. Raw counts for aggregation
-# Store the evaluation results for one meeting.
 @dataclass
 class CaseScore:
 
@@ -792,12 +743,10 @@ class CaseScore:
         )
 
 
-# Compare two strings without considering case or surrounding spaces.
 def _same(a: str, b: str) -> bool:
     return a.strip().lower() == b.strip().lower()
 
 
-# Check whether an AI-generated deadline matches the verified deadline.
 def _deadline_ok(pred: str, gold: str) -> bool:
 
     # If either deadline is NOT_STATED, both must be NOT_STATED.
@@ -808,7 +757,6 @@ def _deadline_ok(pred: str, gold: str) -> bool:
     return token_f1(pred, gold) >= 0.5 or _same(pred, gold)
 
 
-# Evaluates one meeting's generated minutes
 # Evaluate the generated minutes for one meetings.
 def score_case(
     pred: Minutes,
@@ -970,7 +918,6 @@ def score_case(
     )
 
 
-# Combines evalution results across meetings
 # Combine evaluation results from multiple meetings.
 def aggregate(scores: Sequence[CaseScore]) -> dict[str, object]:
     """Pool metrics across all evaluated meetings."""
@@ -1070,7 +1017,6 @@ def aggregate(scores: Sequence[CaseScore]) -> dict[str, object]:
 # Allow only safe characters in evaluation case IDs.
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
-# Validates evalution case IDs
 # Validate a case ID before using it elsewhere.
 def safe_case_id(value: str) -> str:
 
