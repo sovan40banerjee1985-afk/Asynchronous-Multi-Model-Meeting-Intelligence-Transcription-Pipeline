@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
-from app.domain.minutes import NOT_STATED, Minutes
+from app.domain.minutes import NOT_STATED, ActionItem, Minutes
 
 
 # it's a complied regular expression object
@@ -162,6 +162,10 @@ def _content(toks: Iterable[str]) -> list[str]:
 # It is still heuristic. It is not an entailment model; `judge` lets a caller plug one in for borderline claims.
 # ---------------------------------------------------------------------------
 
+def _words(text: str) -> list[str]:
+    return text.split()
+
+
 STRONG_SUPPORT = 0.75          # support at/above this, on exact wording, is "direct" evidence
 BORDERLINE_SUPPORT = 0.35      # below WEAK_SUPPORT but above this, an independent judge (if any) may rescue a claim
 
@@ -224,25 +228,27 @@ _ANTONYMS = tuple(
 
 # Words that describe *who said what* or soften a statement rather than what the meeting was about. They still
 # have to match when they appear in a number/name check, but they carry little weight in the support score.
-_FRAMING = frozenset(_stem(w) for w in """
+_FRAMING = frozenset(_stem(w) for w in _words("""
 confirmed confirm mentioned mention raised raise noted note stated state said say asked ask question speaker
 speakers participant participants member members fully completely specific concrete particular upcoming current
 overall regarding concerning during status talked talk attendee attendees stated specified provided given made
 reached identified determined established defined recorded
-""".split())
+"""))
 
-_NEG = frozenset("""
+_NEG = frozenset(_words("""
 not no never cannot without neither nor nothing none hasn't haven't isn't wasn't aren't weren't don't doesn't
 didn't won't can't couldn't shouldn't wouldn't hadn't
-""".split())
+"""))
 _ABSENCE_VERBS = frozenset(
-    "stated specified provided given made reached identified determined established defined decided agreed "
-    "committed recorded".split()
+    _words(
+        "stated specified provided given made reached identified determined established defined decided agreed "
+        "committed recorded"
+    )
 )
 # A claim that says something was agreed/decided/promised needs more than a question as evidence.
 _COMMIT_CLAIM = frozenset(
-    "agreed agree decided decide committed commit promised promise assigned approved will shall settled".split()
-)
+    _words("agreed agree decided decide committed commit promised promise assigned approved will shall settled "
+    "established finalized finalised"))
 # Words in the transcript that show something really was agreed. "Let's revisit this tomorrow" is a deferral, not a deal.
 _COMMIT_EVIDENCE = re.compile(
     r"\b(?:agree[ds]?|decid(?:e|ed)|we['\u2019]ll|i['\u2019]ll|will|yes|deal|commit(?:ted)?|promis(?:e|ed)|approved|"
@@ -250,7 +256,7 @@ _COMMIT_EVIDENCE = re.compile(
     r"review|follow|see|hold)\b)\w+)",
     re.IGNORECASE,
 )
-_AUX = frozenset("is are was were will has have had been being can should would must".split())
+_AUX = frozenset(_words("is are was were will has have had been being can should would must"))
 _PLACEHOLDERS = frozenset(
     re.sub(r"[\W_]+", " ", v).strip().casefold()
     for v in (*_UNSTATED_VALUES, "not stated", "none recorded", "nothing", "no data")
@@ -262,11 +268,13 @@ _NAME = re.compile(r"\b[A-Z][a-zA-Z'-]{2,}\b")
 # common noun ("Status is green", "Budgeting was discussed" are not people).
 _NOUN_ENDINGS = ("ion", "ment", "ness", "ity", "ing", "ship", "ance", "ence", "age", "ers", "ors", "ics", "s")
 _SUBJECT_VERBS = frozenset(
-    "is was will has had said says agreed asked confirmed mentioned raised committed promised owns leads "
-    "handles handling fixing working addressing fixed resolved".split()
+    _words(
+        "is was will has had said says agreed asked confirmed mentioned raised committed promised owns leads "
+        "handles handling fixing working addressing fixed resolved to should must needs can could would wants plans"
+    )
 )
 # Statements about plans/obligations are not contradicted by "it is not done yet".
-_MODALS = frozenset("will shall should must need needs going would could can may might".split())
+_MODALS = frozenset(_words("will shall should must need needs going would could can may might"))
 
 
 def _norm(t: str) -> str:
@@ -274,8 +282,34 @@ def _norm(t: str) -> str:
     return _CANON.get(s, s)
 
 
+def _toks(text: str) -> list[str]:
+    """tokens() that treats Paul's / Paul\u2019s as "paul" (same token count, so transcript offsets stay valid)."""
+    return [t[:-2] if t.endswith("'s") else t for t in tokens(text.replace("\u2019", "'"))]
+
+
 def _norm_content(text: str) -> set[str]:
-    return {_norm(t) for t in _content(tokens(text))}
+    return {_norm(t) for t in _content(_toks(text))}
+
+
+def _names_in(text: str) -> list[str]:
+    """Capitalised words that look like people/places: mid-sentence, possessive (Paul's / Paul\u2019s), or a
+    sentence-initial subject directly before a verb ("Paul is ..."). Independent of what the transcript contains."""
+    text = text.replace("\u2019", "'")
+    out: list[str] = []
+    for m in _NAME.finditer(text):
+        word = m.group().split("'")[0]
+        low = word.lower()
+        if low in _STOP:
+            continue
+        possessive = m.group().lower().endswith("'s")
+        before = text[: m.start()].rstrip()
+        if (not before or before[-1] in ".!?:\n") and not possessive:
+            nxt = tokens(text[m.end() : m.end() + 30])[:1]
+            if not (nxt and nxt[0] in _SUBJECT_VERBS and not low.endswith(_NOUN_ENDINGS)):
+                continue                                        # sentence-initial: only "Paul is ..." counts as a name
+        if word not in out:
+            out.append(word)
+    return out
 
 
 def _is_placeholder(text: str) -> bool:
@@ -308,7 +342,7 @@ def _best_window(
         return 0.0, None
     best, span, left, cur = 0.0, None, 0, 0.0
     counts: dict[str, int] = {}
-    for right, (pos, tok) in enumerate(hits):
+    for pos, tok in hits:
         counts[tok] = counts.get(tok, 0) + 1
         if counts[tok] == 1:
             cur += w.get(tok, 1.0)
@@ -364,7 +398,9 @@ class _Eval:
     scored: bool = True
     toks: frozenset[str] = frozenset()       # normalized, non-framing content tokens
     missing: frozenset[str] = frozenset()    # claim tokens absent from the best-supporting window
+    absent: frozenset[str] = frozenset()     # claim tokens that appear nowhere in the transcript
     entities: frozenset[str] = frozenset()   # unseen names / numbers the claim relies on
+    names: frozenset[str] = frozenset()      # every name the claim mentions (normalised), seen or not
     negated: bool = False
     commit: bool = False
     kind: str = ""                           # why it was rejected: entity | weak | speech_act | contradicted
@@ -379,12 +415,12 @@ class _Transcript:
 
     def __init__(self, text: str, speaker_labels: Sequence[str]) -> None:
         self.text = text
-        self.raw = tokens(text)
+        self.raw = _toks(text)
         self.norm = [_norm(t) for t in self.raw]
         self.vocab, self.norm_vocab = set(self.raw), set(self.norm)
         self.numbers = {t for t in self.vocab if t.isdigit()}
         self.pos_raw, self.pos_norm = self._index(self.raw), self._index(self.norm)
-        spans = [m.span() for m in _TOKEN_SPAN.finditer(text)]
+        spans = [m.span() for m in _TOKEN_SPAN.finditer(text.replace("\u2019", "'"))]
         self.spans = spans if len(spans) == len(self.raw) else []      # positions must line up with tokens
         self.labels = {t for s in speaker_labels for t in tokens(s)}
         self.sents = [x for x in _SENT_SPLIT.split(text) if x.strip()]
@@ -408,22 +444,11 @@ class _Transcript:
         return out if len(out) <= limit else out[: limit - 1].rstrip() + "\u2026"
 
     def unseen_names(self, text: str) -> list[str]:
-        """Capitalised words (or possessives such as "Paul's") that the transcript never contains."""
-        out: list[str] = []
-        for m in _NAME.finditer(text):
-            word = m.group().split("'")[0]
-            low = word.lower()
-            possessive = m.group().lower().endswith("'s")
-            before = text[: m.start()].rstrip()
-            if (not before or before[-1] in ".!?:\n") and not possessive:
-                nxt = tokens(text[m.end():m.end() + 30])[:1]
-                if not (nxt and nxt[0] in _SUBJECT_VERBS and not low.endswith(_NOUN_ENDINGS)):
-                    continue                                    # sentence-initial: only "Paul is ..." counts as a name
-            if low in _STOP or low in self.vocab or _norm(low) in self.norm_vocab or low in self.labels:
-                continue
-            if word not in out:
-                out.append(word)
-        return out
+        """Names (see _names_in) that the transcript never contains and that are not speakers."""
+        return [
+            n for n in _names_in(text)
+            if not (n.lower() in self.vocab or _norm(n.lower()) in self.norm_vocab or n.lower() in self.labels)
+        ]
 
     def evaluate(self, text: str, judge: ClaimJudge | None = None, *, statement: bool = False) -> _Eval:
         ev = _Eval(text=text)
@@ -432,7 +457,7 @@ class _Transcript:
             ev.reason = "a placeholder value, not a claim"
             return ev
 
-        toks = tokens(text)
+        toks = _toks(text)
         content = _content(toks)
         if not content:
             ev.status, ev.scored, ev.reason = PARAPHRASE, False, "no factual content to check"
@@ -442,6 +467,7 @@ class _Transcript:
         w = _weights(norm)
         topic = [t for t in norm if t not in _FRAMING]
         ev.toks = frozenset(topic)
+        ev.names = frozenset(_norm(n.lower()) for n in _names_in(text))
         ev.negated = _polarity(text)
         ev.commit = bool(set(toks) & _COMMIT_CLAIM)
 
@@ -452,6 +478,7 @@ class _Transcript:
         ev.support, ev.evidence = support, self.excerpt(span)
         hit = {t for t in set(norm) if span and any(span[0] <= p <= span[1] for p in self.pos_norm.get(t, ()))}
         ev.missing = frozenset(t for t in topic if t not in hit)
+        ev.absent = frozenset(t for t in topic if t not in self.norm_vocab)
 
         # 1. things lexical overlap can never excuse
         if bad_nums:
@@ -469,19 +496,21 @@ class _Transcript:
         if ev.negated and set(toks) & _ABSENCE_VERBS:
             return self._absence(ev, norm, topic, content)
 
-        # 3. enough word support? (judge may rescue/veto only inside the borderline band)
+        # 3. enough word support? A judge may only (a) veto, or (b) lift a claim out of the borderline band. Rescue
+        #    never returns early: the contradiction and question-only rules below still apply to rescued claims.
         verdict = self._ask(judge, text, ev.evidence)
         if verdict == "contradicts":
             ev.status, ev.kind = CONTRADICTED, "contradicted"
             ev.reason = "an independent judge found the transcript contradicts it"
             return ev
+        rescued = False
         if support < WEAK_SUPPORT:
             if verdict == "entails" and support >= BORDERLINE_SUPPORT:
-                ev.status, ev.reason = PARAPHRASE, "weak word overlap, confirmed by an independent judge"
+                rescued = True
+            else:
+                ev.status, ev.kind = UNSUPPORTED, "weak"
+                ev.reason = f"weakly supported by the transcript ({support:.0%} of its key words found together)"
                 return ev
-            ev.status, ev.kind = UNSUPPORTED, "weak"
-            ev.reason = f"weakly supported by the transcript ({support:.0%} of its key words found together)"
-            return ev
 
         # 4. contradiction: same words, opposite meaning
         why = "" if not statement or set(toks) & _MODALS else self._contradiction(ev, norm, topic, w)
@@ -496,7 +525,9 @@ class _Transcript:
                          "suggestion about it")
             return ev
 
-        if exact >= STRONG_SUPPORT:
+        if rescued:
+            ev.status, ev.reason = PARAPHRASE, "weak word overlap, confirmed by an independent judge"
+        elif exact >= STRONG_SUPPORT:
             ev.status, ev.reason = DIRECT, "its wording appears in the transcript"
         else:
             ev.status, ev.reason = PARAPHRASE, "supported by the transcript in different wording"
@@ -646,18 +677,54 @@ def _note(section: str, claim: str, ev: _Eval) -> str:
     return f'{where} claim removed ({ev.status}, {ev.support:.0%} support): "{shown}" \u2014 {ev.reason}.'
 
 
-def _reappears(ev: _Eval, rej: _Eval) -> bool:
+def _reappears(ev: _Eval, rej: _Eval, speakers: frozenset[str] = frozenset()) -> bool:
     """Is `ev` the same unsupported claim as `rej`, reworded? Shares the part that made `rej` unsupported."""
     shared = len(ev.toks & rej.toks)
+    # The same outsider (Paul) doing the same thing, in any section, however it is worded. Speakers are participants,
+    # so mentioning one is not evidence that two claims are the same claim.
+    people = (ev.names & rej.names) - speakers
+    if people and rej.kind in ("entity", "weak") and len((ev.toks & rej.toks) - people) >= 1:
+        return True
     if rej.kind == "speech_act":
         return ev.commit and shared >= 2
     if rej.kind == "contradicted":
         return ev.negated == rej.negated and shared >= 3
     if rej.kind == "weak":
         if ev.status == DIRECT and ev.support >= STRONG_SUPPORT:
-            return False                                       # independently well supported: keep it
-        return shared >= 2 and bool(ev.toks & rej.missing)
+            return False                                       # directly evidenced in the transcript: a topic, keep it
+        if shared >= 2 and ev.toks & rej.absent:
+            return True                                        # carries the part of the claim the transcript lacks
+        return shared >= 3 and shared >= 0.6 * min(len(ev.toks), len(rej.toks))   # essentially the same claim
     return False
+
+
+@dataclass
+class _Unit:
+    """One checkable claim in one section, with a handle to what must be removed if it is rejected."""
+    section: str
+    text: str
+    ev: _Eval
+    ref: ActionItem | None = None                               # the ActionItem for action units
+
+
+def _reconcile(units: list[_Unit], speakers: frozenset[str]) -> None:
+    """Cross-section consistency: a claim rejected anywhere may not be published anywhere else, reworded or not.
+
+    Only independent rejections count as sources (a claim removed for restating another is not itself a source),
+    so this is order-independent and cannot chain into removing whole topics.
+    """
+    sources = [u for u in units if not u.ev.ok and u.ev.status not in (PLACEHOLDER, REPEATS_REJECTED)]
+    for u in units:
+        if not u.ev.ok:
+            continue
+        for src in sources:
+            if src is not u and _reappears(u.ev, src.ev, speakers):
+                u.ev.status, u.ev.kind = REPEATS_REJECTED, ""
+                u.ev.reason = (
+                    f'it restates a claim already rejected from the {_SECTION[src.section]} list: '
+                    f'"{src.text[:80]}"'
+                )
+                break
 
 
 def check(
@@ -666,67 +733,73 @@ def check(
     speaker_labels: Sequence[str],  # Names or labels of identified speakers
     judge: ClaimJudge | None = None,  # Optional independent claim judge; never the generating model
 ) -> tuple[Minutes, FaithfulnessReport]:
-    """Return a corrected copy of minutes plus a report. Never mutates the input."""
+    """Return a corrected copy of minutes plus a report. Never mutates the input.
+
+    Every claim in every section (summary clauses, discussion points, decisions, action descriptions) goes through
+    the same evidence check. Verdicts are then reconciled across sections, and the published text and the warnings
+    are both built from the final verdicts, so a claim is either published or reported as removed, never both.
+    """
     out = copy.deepcopy(minutes)
     tr = _Transcript(transcript, speaker_labels)
     labels_lc = {s.lower() for s in speaker_labels}
+    speakers = frozenset(_norm(t) for t in tr.labels)
 
-    findings: list[ClaimFinding] = []
-    notes: list[str] = []
-    scores: list[float] = []
-    rejected: list[_Eval] = []
+    def unit(section: str, text: str, ref: ActionItem | None = None, *, statement: bool = False) -> _Unit:
+        return _Unit(section, text, tr.evaluate(text, judge, statement=statement), ref)
 
-    def record(section: str, ev: _Eval, claim: str | None = None) -> bool:
-        """Log a verdict; return True when the claim may be published."""
-        claim = claim if claim is not None else ev.text
-        keep = ev.ok
-        if ev.scored:
-            scores.append(ev.support)
-        findings.append(ClaimFinding(section, claim, ev.status, ev.support, ev.evidence, ev.reason, not keep))
-        if not keep:
-            notes.append(_note(section, claim, ev))
-            if ev.status not in (PLACEHOLDER, REPEATS_REJECTED):
-                rejected.append(ev)
-        return keep
-
-    # Discussion points, decisions, and action descriptions first: anything rejected here may not
-    # reappear in the summary under different wording.
-    out.discussion_points = [p for p in out.discussion_points if record("discussion", tr.evaluate(p, judge))]
-    out.decisions = [d for d in out.decisions if record("decision", tr.evaluate(d, judge))]
-
-    valid_actions = []
+    discussion = [unit("discussion", p) for p in out.discussion_points]
+    decisions = [unit("decision", d) for d in out.decisions]
+    actions: list[_Unit | str] = []                              # a str is a ready-made note (placeholder action)
     for a in out.action_items:
         a.action = a.action.strip()
         if a.action.casefold() in _UNSTATED_VALUES:
-            notes.append("Action item: empty or placeholder action was removed.")
-            continue
-        if not record("action", tr.evaluate(a.action, judge)):
-            continue
-        valid_actions.append(a)
-
-    # Summary: sentence -> claims; each claim stands or falls on its own evidence.
+            actions.append("Action item: empty or placeholder action was removed.")
+        else:
+            actions.append(unit("action", a.action, a))
     sentences = [p.strip() for p in re.split(r"(?<=[.!?])\s+", out.summary.strip()) if p.strip()]
+    summary = [[unit("summary", c, statement=True) for c in split_claims(sent)] for sent in sentences]
+
+    action_units = [entry for entry in actions if isinstance(entry, _Unit)]
+    all_units = [*discussion, *decisions, *action_units, *(u for sent in summary for u in sent)]
+    _reconcile(all_units, speakers)
+
+    # Findings, scores and warnings all come from the final verdicts, in section order.
+    findings: list[ClaimFinding] = []
+    notes: list[str] = []
+    scores: list[float] = []
+
+    def report_unit(u: _Unit) -> None:
+        keep = u.ev.ok
+        if u.ev.scored:
+            scores.append(u.ev.support)
+        findings.append(ClaimFinding(u.section, u.text, u.ev.status, u.ev.support, u.ev.evidence, u.ev.reason, not keep))
+        if not keep:
+            notes.append(_note(u.section, u.text, u.ev))
+
+    for u in (*discussion, *decisions):
+        report_unit(u)
+    for entry in actions:
+        if isinstance(entry, str):
+            notes.append(entry)
+        else:
+            report_unit(entry)
+    for sent in summary:
+        for u in sent:
+            report_unit(u)
+
+    out.discussion_points = [u.text for u in discussion if u.ev.ok]
+    out.decisions = [u.text for u in decisions if u.ev.ok]
+    valid_actions = [u.ref for u in action_units if u.ev.ok and u.ref is not None]
+
     kept_sentences: list[str] = []
     dropped_any = False
-    for sentence in sentences:
-        claims = split_claims(sentence)
-        kept: list[str] = []
-        for claim in claims:
-            ev = tr.evaluate(claim, judge, statement=True)
-            if ev.ok:
-                again = next((r for r in rejected if _reappears(ev, r)), None)
-                if again is not None:
-                    ev.status, ev.kind = REPEATS_REJECTED, ""
-                    ev.reason = f'it restates a claim already rejected ("{again.text[:80]}")'
-            if record("summary", ev, claim):
-                kept.append(claim)
-        if len(kept) == len(claims):
-            kept_sentences.append(sentence)
-        elif kept:
-            dropped_any = True
-            kept_sentences.extend(_as_sentence(c) for c in kept)
+    for idx, sent in enumerate(summary):
+        kept = [u.text for u in sent if u.ev.ok]
+        if len(kept) == len(sent):
+            kept_sentences.append(sentences[idx])
         else:
             dropped_any = True
+            kept_sentences.extend(_as_sentence(c) for c in kept)
     if dropped_any and kept_sentences:
         # Sentences were dropped, so the survivor may lean on removed context
         # ("The discussion then shifted to ..."). Make it stand on its own.

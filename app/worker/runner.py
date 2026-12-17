@@ -65,6 +65,7 @@ from app.db.base import session_scope
 from app.db.models import Job
 from app.db.repositories import JobRepository
 from app.domain import faithfulness
+from app.domain.claim_judge import GuardedJudge
 from app.domain.entities import JobStatus, Segment, SpeakerMatch, Stage, Turn, Word
 from app.domain.errors import (
     JobCancelled, JobSuperseded, JobTimeout, MediaError, PermanentJobError, WorkerShuttingDown,
@@ -566,11 +567,7 @@ class JobRunner:
             checkpoint.lines,
             ctx,
         )
-        minutes, report = faithfulness.check(
-            minutes,
-            checkpoint.transcript,
-            checkpoint.labels,
-        )
+        minutes, report = self._check_faithfulness(minutes, checkpoint.transcript, checkpoint.labels)
         metrics.FAITHFULNESS.observe(report.score)
 
         matched = sum(
@@ -783,11 +780,7 @@ class JobRunner:
         )
 
         # Check that generated minutes are supported by the transcript.
-        minutes, report = faithfulness.check(
-            minutes,
-            transcript,
-            labels,
-        )
+        minutes, report = self._check_faithfulness(minutes, transcript, labels)
 
         metrics.FAITHFULNESS.observe(report.score)
 
@@ -902,6 +895,47 @@ class JobRunner:
             }
             for k, m in matches.items()
         }
+
+    def _claim_judge(self) -> GuardedJudge | None:
+        """The optional independent claim judge for this job, or None (off, unavailable, or failed to load)."""
+        cfg = self.cfg
+        if getattr(cfg, "faithfulness_judge", "off") != "nli":
+            return None
+        try:
+            inner = self.ml.judge()
+        except Exception:
+            log.warning("claim judge unavailable; using rule-based validation only", exc_info=True)
+            return None
+        if inner is None:
+            return None
+        return GuardedJudge(
+            inner,
+            timeout_seconds=cfg.faithfulness_judge_timeout_seconds,
+            budget_seconds=cfg.faithfulness_judge_budget_seconds,
+        )
+
+    def _check_faithfulness(
+        self,
+        minutes: Minutes,
+        transcript: str,
+        labels: list[str],
+    ) -> tuple[Minutes, faithfulness.FaithfulnessReport]:
+        # Single place both pipeline paths (fresh run and transcript checkpoint) validate minutes.
+        judge = self._claim_judge()
+        try:
+            return faithfulness.check(minutes, transcript, labels, judge=judge)
+        finally:
+            if judge is not None:
+                log.info(
+                    "claim judge used",
+                    extra={
+                        "calls": judge.stats.calls,
+                        "timeouts": judge.stats.timeouts,
+                        "errors": judge.stats.errors,
+                        "skipped": judge.stats.skipped,
+                    },
+                )
+                judge.close()
 
     def _write_minutes(
         self,

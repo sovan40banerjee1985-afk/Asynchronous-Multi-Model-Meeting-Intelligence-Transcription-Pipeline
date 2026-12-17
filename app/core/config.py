@@ -335,6 +335,15 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.8-flash"
     gemini_request_timeout_ms: int = Field(default=120_000, ge=1_000, le=600_000)
 
+    # Optional independent claim judge for borderline minutes claims. "off" keeps the rule-based validator only.
+    # It is a separate NLI model (never the minutes-generating LLM) and can only veto or lift borderline claims;
+    # hard rules (unseen names/numbers, contradictions, question-only commitments) always win.
+    faithfulness_judge: Literal["off", "nli"] = "off"
+    faithfulness_judge_model: str = "cross-encoder/nli-deberta-v3-small"
+    faithfulness_judge_threshold: float = Field(default=0.8, ge=0.5, le=0.99)
+    faithfulness_judge_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+    faithfulness_judge_budget_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+
     # Whether models should be loaded during worker startup.
     preload_models: bool = True
 

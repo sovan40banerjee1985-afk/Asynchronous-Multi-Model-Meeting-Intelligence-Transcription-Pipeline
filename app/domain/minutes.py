@@ -284,18 +284,23 @@ SYSTEM = (
     "Do not infer that an action was agreed merely because it was discussed. "
     "Segments tagged [low confidence] may be mis-transcribed and [overlapping speech] may mix speakers: "
     "never base a decision, owner, deadline, or action item on those segments alone. "
-    "When evidence is insufficient, omit the item rather than guessing."
+    "When evidence is insufficient, omit the item rather than guessing. "
+    "A short transcript deserves a short summary; never add detail to make it longer."
 )
 
 
 # Expected JSON structure that the LLM must return.
 SCHEMA_HINT = (
     "Return ONLY a JSON object, no prose and no code fences, with exactly these keys:\n"
-    '{"summary": "3-6 sentence overview",\n'
+    '{"summary": "overview sized to the meeting: 1-2 sentences for a short clip, up to 6 for a long meeting",\n'
     ' "discussion_points": ["one string per topic discussed"],\n'
     ' "decisions": ["one string per decision actually made"],\n'
     ' "action_items": [{"action": "what", "owner": "speaker or person named", "deadline": "when or Not stated"}]}\n'
     "Use empty lists when there is nothing to report. "
+    "Never pad the summary to reach a length: write only what the transcript states, and stop. "
+    "Every summary sentence must stand alone (no sentences that begin with 'Then', 'Also', 'Additionally' or 'However') "
+    "and must not name a person, number or date that is absent from the transcript. "
+    "Do not describe what was NOT said (for example 'no plan was stated'). "
     "Action items must be explicit commitments or assignments, not suggestions or general discussion. "
     'Use "Not stated" for any owner or deadline not directly supported by the transcript.'
 )

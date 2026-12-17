@@ -1,3 +1,4 @@
+import pytest
 from app.domain.faithfulness import check
 from app.domain.minutes import ActionItem, Minutes
 
@@ -138,7 +139,12 @@ def test_summary_survivor_does_not_dangle_after_removals():
 # Evidence-based validation: the "SD" meeting from the bug report and the failure modes around it.
 # ---------------------------------------------------------------------------------------------------------------
 from app.domain.faithfulness import (  # noqa: E402
-    CONTRADICTED, DIRECT, PARAPHRASE, REPEATS_REJECTED, UNSUPPORTED, split_claims,
+    CONTRADICTED,
+    DIRECT,
+    PARAPHRASE,
+    REPEATS_REJECTED,
+    UNSUPPORTED,
+    split_claims,
 )
 
 LABELS = ["SPEAKER_00", "SPEAKER_01"]
@@ -323,3 +329,153 @@ def test_optional_independent_judge_can_rescue_or_veto_but_never_override_hard_r
     assert out.summary.startswith("No sufficiently")                      # an unseen name is not rescuable
     out, _ = check(Minutes(MARKETING), SD, LABELS, judge=lambda c, e: 1 / 0)
     assert out.summary == MARKETING                                       # a crashing judge is ignored
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Regression: the exact marketing-readiness sentence that the old lexical check removed at 43% support.
+# The original SD recording's transcript is not in the repository, so this runs against (a) the repository's own
+# marketing/Paul transcript from test_weak_paul_issue_discussion_point_is_removed and (b) the SD reconstruction above.
+# ---------------------------------------------------------------------------------------------------------------
+REPO_MARKETING_TRANSCRIPT = "The marketing materials are ready. Customer support resources are being assembled."
+
+
+def test_exact_marketing_sentence_survives_and_paul_is_rejected_on_the_repository_transcript():
+    paul_summary = "It was mentioned that a specific issue had not yet been fixed, but a team member named Paul is addressing it."
+    m = Minutes(
+        MARKETING + " " + paul_summary,
+        discussion_points=["Paul's involvement in fixing an unresolved issue", "Marketing materials are ready"],
+    )
+    out, rep = check(m, REPO_MARKETING_TRANSCRIPT, [])
+    marketing = _by_claim(rep, "marketing materials for the upcoming launch")
+    assert not marketing.removed and marketing.status == PARAPHRASE and marketing.support > 0.5
+    assert MARKETING in out.summary
+    assert "Paul" not in out.summary and out.discussion_points == ["Marketing materials are ready"]
+    assert _by_claim(rep, "named Paul").removed and "Paul" in _by_claim(rep, "named Paul").reason
+    assert not any("published minutes" in n for n in rep.notes)
+
+
+def test_exact_marketing_sentence_survives_and_paul_is_rejected_on_the_sd_transcript():
+    paul = "a team member named Paul is addressing it"
+    m = Minutes(f"{MARKETING} It was mentioned that a specific issue had not yet been fixed, but {paul}.")
+    out, rep = check(m, SD, LABELS)
+    assert MARKETING in out.summary and "Paul" not in out.summary
+    assert "had not yet been fixed" in out.summary          # the supported half of the Paul sentence is kept
+    assert _by_claim(rep, "marketing materials").status in (PARAPHRASE, DIRECT)
+    assert _by_claim(rep, "named Paul").removed
+
+
+def test_paraphrase_is_not_a_lower_bar_the_same_sentence_with_an_invented_fact_is_removed():
+    invented = MARKETING.replace("are fully prepared", "were approved by the board in Berlin")
+    out, rep = check(Minutes(invented), REPO_MARKETING_TRANSCRIPT, [])
+    assert out.summary.startswith("No sufficiently") and rep.findings[0].removed
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Cross-section consistency: the production scenario. Summary kept the marketing sentence and dropped Paul, but the
+# Discussion Points still published "Paul's involvement ..." (curly apostrophe) because (a) the name check did not
+# recognise "Paul\u2019s" and (b) claims rejected from the Summary were never applied to the other sections.
+# ---------------------------------------------------------------------------------------------------------------
+PROD_SUMMARY = "Marketing materials are ready and production launch is expected to be seamless."
+PAUL_SUMMARY = "A team member named Paul is addressing the support issue."
+BACKUP_TOPIC = "Backup plan and timeline for issue resolution."
+SUPPORT_TOPIC = "Customer support readiness for launch day"
+
+
+def _published(out):
+    return [out.summary, *out.discussion_points, *out.decisions, *(a.action for a in out.action_items)]
+
+
+def _assert_warnings_match_removals(out, rep):
+    """Every removed claim is reported exactly once, in its own section; nothing reported is still published."""
+    label = {"summary": "Summary", "discussion": "Discussion point", "decision": "Decision", "action": "Action item"}
+    removed = [f for f in rep.findings if f.removed]
+    claim_notes = [n for n in rep.notes if " claim removed" in n or " removed (placeholder)" in n]
+    assert len(claim_notes) == len(removed)
+    for f in removed:
+        shown = f.claim if len(f.claim) <= 200 else f.claim[:199]
+        matching = [n for n in claim_notes if n.startswith(label[f.section]) and f'"{shown}' in n]
+        assert len(matching) == 1, f"{f.section}: {f.claim!r}"
+        assert f.reason and not any(f.claim in text for text in _published(out))
+
+
+@pytest.mark.parametrize("apos", ["\u2019", "'"], ids=["curly", "straight"])
+def test_production_scenario_paul_is_removed_from_every_section(apos):
+    m = Minutes(
+        f"{PROD_SUMMARY} {PAUL_SUMMARY}",
+        discussion_points=[f"Paul{apos}s involvement in addressing a support issue.", BACKUP_TOPIC, SUPPORT_TOPIC],
+        decisions=["Paul will address the support issue"],
+        action_items=[ActionItem("Paul to address the support issue", "Paul", "Not stated")],
+    )
+    out, rep = check(m, SD, LABELS)
+    assert out.summary == PROD_SUMMARY
+    assert out.discussion_points == [BACKUP_TOPIC, SUPPORT_TOPIC]       # broader topics preserved
+    assert out.decisions == [] and out.action_items == []
+    assert not any("Paul" in text for text in _published(out))
+    _assert_warnings_match_removals(out, rep)
+    sections = [f.section for f in rep.findings if f.removed]
+    assert sorted(sections) == ["action", "decision", "discussion", "summary"]
+
+
+def test_claim_rejected_from_the_summary_is_removed_from_the_other_sections_too():
+    rejected = "The outstanding billing issue is being handled by the finance team."
+    m = Minutes(
+        f"{PROD_SUMMARY} {rejected}",
+        discussion_points=["Outstanding issue being handled", SUPPORT_TOPIC, "One issue not fixed yet"],
+        decisions=["Handle the outstanding issue"],
+        action_items=[ActionItem("Handle the outstanding issue", "Not stated", "Not stated")],
+    )
+    # each restatement is acceptable on its own, so without cross-section reconciliation they all publish
+    alone, _ = check(Minutes("x", discussion_points=m.discussion_points, decisions=m.decisions,
+                             action_items=m.action_items), SD, LABELS)
+    assert "Outstanding issue being handled" in alone.discussion_points and alone.decisions and alone.action_items
+    out, rep = check(m, SD, LABELS)
+    assert out.summary == PROD_SUMMARY
+    assert out.discussion_points == [SUPPORT_TOPIC, "One issue not fixed yet"]   # unrelated/broader topics survive
+    assert out.decisions == [] and out.action_items == []
+    removed = {f.section: f for f in rep.findings if f.removed and f.status == REPEATS_REJECTED}
+    assert set(removed) == {"discussion", "decision", "action"}
+    assert "restates a claim already rejected from the Summary list" in removed["discussion"].reason
+    _assert_warnings_match_removals(out, rep)
+
+
+def test_order_of_sections_does_not_decide_what_is_published():
+    # the unsupported claim sits in the Discussion Points; its reworded twin is the (otherwise acceptable) Summary
+    rejected = "The outstanding billing issue is being handled by the finance team"
+    a, _ = check(Minutes("The outstanding issue is being handled.", discussion_points=[rejected]), SD, LABELS)
+    b, _ = check(Minutes(f"{rejected}.", discussion_points=["The outstanding issue is being handled"]), SD, LABELS)
+    assert a.summary.startswith("No sufficiently") and a.discussion_points == []
+    assert b.summary.startswith("No sufficiently") and b.discussion_points == []
+
+
+def test_specific_unsupported_claims_go_but_the_broader_topics_stay():
+    m = Minutes(
+        "Customer support readiness for launch day was discussed. "
+        "The team agreed on a backup plan with a committed timeline for resolving the issue.",
+        discussion_points=[SUPPORT_TOPIC, BACKUP_TOPIC, "Backup plan and timeline established for issue resolution"],
+        decisions=["Team agreed on a backup plan and timeline"],
+    )
+    out, rep = check(m, SD, LABELS)
+    assert out.summary == "Customer support readiness for launch day was discussed."
+    assert out.discussion_points == [SUPPORT_TOPIC, BACKUP_TOPIC]       # the topic stays, the commitment goes
+    assert out.decisions == []
+    assert any("agreement or commitment" in n and n.startswith("Decision claim removed") for n in rep.notes)
+    assert any("agreement or commitment" in n and n.startswith("Discussion point claim removed") for n in rep.notes)
+    _assert_warnings_match_removals(out, rep)
+
+
+def test_backup_plan_topic_is_dropped_only_when_the_transcript_never_discusses_it():
+    no_backup = "[00:00-00:10] SPEAKER_00: The marketing push is ready. Customer support is staffed for launch day."
+    out, rep = check(Minutes(PROD_SUMMARY, discussion_points=[BACKUP_TOPIC, SUPPORT_TOPIC]), no_backup, LABELS)
+    assert out.discussion_points == [SUPPORT_TOPIC]
+    assert any("backup" in n.lower() and n.startswith("Discussion point claim removed") for n in rep.notes)
+
+
+def test_curly_apostrophe_possessive_names_are_recognised_everywhere():
+    for text in ("Paul\u2019s involvement in addressing a support issue", "Paul's involvement in addressing a support issue"):
+        _, rep = check(Minutes("x", discussion_points=[text]), SD, LABELS)
+        f = rep.findings[0]
+        assert f.removed and "Paul" in f.reason and "never appears in the transcript" in f.reason
+    # a name that IS in the transcript (a speaker) is not rejected just for being a name
+    tr = SD.replace("SPEAKER_00", "Asha")
+    out, _ = check(Minutes("x", discussion_points=["Asha\u2019s question about the backup plan"]), tr, ["Asha", "SPEAKER_01"])
+    assert out.discussion_points == ["Asha\u2019s question about the backup plan"]

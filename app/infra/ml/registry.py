@@ -133,6 +133,14 @@ class ModelRegistry:
             raise ValueError(f"Unsupported LLM provider: {self.cfg.llm_provider}")
         return self._get("llm", provider)
 
+    # Returns the optional independent claim judge, or None when it is switched off
+    def judge(self) -> Any:
+        if getattr(self.cfg, "faithfulness_judge", "off") != "nli":
+            return None
+        from app.infra.ml.nli_judge import NliJudge
+
+        return self._get("judge", NliJudge)
+
     # Preload local models; the hosted Gemini model is only called by jobs.
     def preload(self) -> None:
         for load in (
@@ -141,6 +149,10 @@ class ModelRegistry:
             self.asr,
         ):
             load()
+        try:
+            self.judge()  # optional: a failure here must not stop the worker; jobs fall back to rules only
+        except Exception:
+            log.warning("claim judge could not be preloaded; using rule-based validation only", exc_info=True)
 
     # Reports model and library versions
     def versions(self) -> dict[str, Any]:
