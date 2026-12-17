@@ -7,10 +7,10 @@ services:
       - production
 
   worker:
+    image: mom-worker-groq-fixed:local
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
-      target: worker-cpu
+      dockerfile: deploy/Dockerfile.worker-groq-fixed
 
     environment:
       DEVICE: cpu

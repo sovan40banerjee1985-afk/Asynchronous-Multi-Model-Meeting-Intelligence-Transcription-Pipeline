@@ -52,6 +52,7 @@ function setSession(t) {
   refreshTimer = setTimeout(async () => { try { setSession(await postJson('/api/auth/refresh', {})); } catch { /* 401 handler signs out */ } }, ms);
 }
 function signOut(message) {
+  fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
   stopStream(); clearTimeout(refreshTimer);
   token = null; me = null; sessionStorage.clear();
   show($('app'), false); show($('whoami'), false); show($('auth'));

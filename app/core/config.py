@@ -125,6 +125,7 @@ class Settings(BaseSettings):
 
     # Access token validity period.
     access_token_minutes: int = 60
+    refresh_token_days: int = 30
 
     # Controls whether new users can register publicly.
     allow_public_registration: bool = True

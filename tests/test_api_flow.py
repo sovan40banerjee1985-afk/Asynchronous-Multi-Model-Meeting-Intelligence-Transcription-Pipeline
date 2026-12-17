@@ -1,8 +1,11 @@
 """End-to-end API behaviour on SQLite + fakeredis with a recording dispatcher (no Celery, no GPU).
 Skipped unless the API requirements are installed. Needs ffmpeg for the upload tests."""
 import json
+import hashlib
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -109,6 +112,82 @@ def test_register_login_me_and_error_shape(client):
     bad = client.post("/api/auth/login", json={"email": "a@acme.com", "password": "wrong-Password-1"})
     assert bad.status_code == 401 and bad.json()["error"]["code"] == "unauthorized"
     assert bad.json()["error"]["request_id"] and "x-request-id" in bad.headers
+
+
+def test_refresh_rotation_reuse_revokes_family_and_logout(client):
+    register(client, "refresh@example.com")
+    login = client.post("/api/auth/login", json={"email": "refresh@example.com", "password": PW})
+    assert login.status_code == 200
+    first = client.cookies.get("mom_refresh")
+    assert first
+    assert client.post("/api/auth/refresh", json={}).status_code == 200
+    second = client.cookies.get("mom_refresh")
+    assert second and second != first
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": first}).status_code == 401
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": second}).status_code == 401
+    client.post("/api/auth/login", json={"email": "refresh@example.com", "password": PW})
+    current = client.cookies.get("mom_refresh")
+    assert client.post("/api/auth/logout").status_code == 204
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": current}).status_code == 401
+
+
+def test_concurrent_refresh_attempts_revoke_family(client):
+    from app.db.models import RefreshToken
+
+    register(client, "race-refresh@example.com")
+    client.post("/api/auth/login", json={"email": "race-refresh@example.com", "password": PW})
+    raw = client.cookies.get("mom_refresh")
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    barrier = Barrier(2)
+
+    def attempt():
+        barrier.wait()
+        return client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": raw}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(lambda _: attempt(), range(2)))
+    assert statuses.count(200) == 1
+    assert 401 in statuses
+    with client.app_state.session_factory() as session:
+        old = session.get(RefreshToken, digest)
+        assert old and old.consumed_at is not None
+        assert session.query(RefreshToken).filter_by(family_id=old.family_id, revoked_at=None).count() == 0
+
+
+def test_refresh_rejects_expired_malformed_inactive_and_password_changed(client):
+    import hashlib
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models import RefreshToken, User
+    from app.core.security import hash_password
+
+    register(client, "expiry-refresh@example.com")
+    client.post("/api/auth/login", json={"email": "expiry-refresh@example.com", "password": PW})
+    raw = client.cookies.get("mom_refresh")
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    with client.app_state.session_factory() as session:
+        token_row = session.get(RefreshToken, digest)
+        token_row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    assert client.post("/api/auth/refresh", json={}).status_code == 401
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": "malformed"}).status_code == 401
+
+    # Fresh credentials bind to the current password hash and active account.
+    client.post("/api/auth/login", json={"email": "expiry-refresh@example.com", "password": PW})
+    raw = client.cookies.get("mom_refresh")
+    with client.app_state.session_factory() as session:
+        user = session.query(User).filter_by(email="expiry-refresh@example.com").one()
+        user.password_hash = hash_password("Changed-Password-8", rounds=4)
+        session.commit()
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": raw}).status_code == 401
+
+    client.post("/api/auth/login", json={"email": "expiry-refresh@example.com", "password": "Changed-Password-8"})
+    raw = client.cookies.get("mom_refresh")
+    with client.app_state.session_factory() as session:
+        user = session.query(User).filter_by(email="expiry-refresh@example.com").one()
+        user.is_active = False
+        session.commit()
+    assert client.post("/api/auth/refresh", json={}, cookies={"mom_refresh": raw}).status_code == 401
 
 
 def test_weak_password_rejected_with_details(client):

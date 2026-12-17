@@ -197,10 +197,10 @@ def _on_ready(**_: object) -> None:
 
         init_sentry(cfg, worker=True)
         init_otel(cfg, service_name=f"mom-worker-{ROLE}")
-        if ROLE == "gpu":
-            from prometheus_client import start_http_server
-            start_http_server(cfg.worker_metrics_port)
+        from prometheus_client import start_http_server
+        start_http_server(cfg.worker_metrics_port)
 
+        if ROLE == "gpu":
             if cfg.preload_models:
 
                 runner = _get_runner()

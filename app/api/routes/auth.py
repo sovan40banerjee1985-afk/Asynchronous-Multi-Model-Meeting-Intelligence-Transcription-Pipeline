@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -24,6 +24,7 @@ from app.api.deps import (
 )
 from app.core import metrics # app monitoring
 from app.core.config import Settings # Config management
+from app.core.security import create_access_token
 from app.core.errors import RateLimited # Custom rate-limit exception
 from app.db.models import Tenant, User # DB models
 from app.schemas.auth import (LoginRequest, # Login request schema
@@ -61,8 +62,9 @@ def public_config(settings: Settings = Depends(get_settings)) -> dict[str, objec
 # this protects the registration endpoint against automated account creation
 @router.post("/register", response_model=TokenResponse, status_code=201,
              dependencies=[Depends(rate_limit_ip("register", limit_attr="rl_register_per_hour", window_s=3600))])
-def register(body: RegisterRequest, svc: AuthService = Depends(get_auth_service),
-             ip: str | None = Depends(get_client_ip)) -> TokenResponse:
+def register(body: RegisterRequest, response: Response, svc: AuthService = Depends(get_auth_service),
+             ip: str | None = Depends(get_client_ip),
+             settings: Settings = Depends(get_settings)) -> TokenResponse:
     # register -> rate-limit namespace
     # rl-register-per-hour: configuration key
     # the actual request count depends on how your dependency reads the configguration
@@ -70,7 +72,10 @@ def register(body: RegisterRequest, svc: AuthService = Depends(get_auth_service)
     user = svc.register_tenant(tenant_name=body.tenant_name, email=body.email, password=body.password, ip=ip)
     # using cos this appears to generate a token after registration so that the new user can immediately access authnticated endpoints without logging in again
     # the exact token type and lifecycle depend on the implementation of refresh()
-    token, exp = svc.refresh(user)
+    token, exp = create_access_token(settings, user_id=user.id, tenant_id=user.tenant_id, role=user.role)
+    refresh_token = svc.issue_refresh(user)
+    response.set_cookie("mom_refresh", refresh_token, httponly=True, secure=settings.env == "prod",
+                        samesite="strict", path="/api/auth", max_age=settings.refresh_token_days * 86400)
     return TokenResponse(access_token=token, expires_at=exp)
 
 # this is the most security-sensitive endpoint in this router
@@ -84,7 +89,7 @@ def register(body: RegisterRequest, svc: AuthService = Depends(get_auth_service)
 # so we are implementing Two-layer login protection
 @router.post("/login", response_model=TokenResponse,
              dependencies=[Depends(rate_limit_ip("login", limit_attr="rl_login_per_min", window_s=60))])
-def login(body: LoginRequest, svc: AuthService = Depends(get_auth_service), ip: str | None = Depends(get_client_ip),
+def login(body: LoginRequest, response: Response, svc: AuthService = Depends(get_auth_service), ip: str | None = Depends(get_client_ip),
           limiter: RateLimiter = Depends(get_limiter), settings: Settings = Depends(get_settings)) -> TokenResponse:
     # second limiter keyed by account, so a botnet spreading guesses over many IPs is still throttled
     # f"login:email:{...}" -> Creates a unique identifer for the account's login rate limit
@@ -103,7 +108,9 @@ def login(body: LoginRequest, svc: AuthService = Depends(get_auth_service), ip: 
         # account-based limiting can also be abused to lock out legitimate users. Consider progressive delays, monitoring and additional abuse detection
         metrics.RATE_LIMITED.labels("login_email").inc()
         raise RateLimited(retry)
-    _, token, exp = svc.login(email=body.email, password=body.password, ip=ip)
+    _, token, exp, refresh_token = svc.login(email=body.email, password=body.password, ip=ip)
+    response.set_cookie("mom_refresh", refresh_token, httponly=True, secure=settings.env == "prod",
+                        samesite="strict", path="/api/auth", max_age=settings.refresh_token_days * 86400)
     return TokenResponse(access_token=token, expires_at=exp)
 
 
@@ -113,11 +120,32 @@ def login(body: LoginRequest, svc: AuthService = Depends(get_auth_service), ip: 
 # Depends(current_user) -> means the endpoint requires a valid authenticated user according to current_user
 # if current_user only accepts an unexpired access token ,an expired token cannot reach this endpoint
 # A conventional refresh-token architecture instead uses a separate refresh credential, typically with rotation and server-side revocation tracking
-def refresh(user: User = Depends(current_user), svc: AuthService = Depends(get_auth_service)) -> TokenResponse:
+def refresh(request: Request, response: Response, svc: AuthService = Depends(get_auth_service),
+            settings: Settings = Depends(get_settings)) -> TokenResponse:
     # when the token expires ,the user needs a way to obtain a new one without entering their password every timr
     # our below implementation needs to be inspected to establish whether tis is a genuine refresh token or simply issuing another access token to currently auth user
-    token, exp = svc.refresh(user)
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+    expected = str(request.base_url).rstrip("/")
+    if (origin and origin.rstrip("/") != expected) or (not origin and referer and not referer.startswith(expected + "/")):
+        raise HTTPException(status_code=403, detail="Cross-origin refresh rejected")
+    raw = request.cookies.get("mom_refresh")
+    if not raw:
+        raise HTTPException(status_code=401, detail="Refresh credential required")
+    token, exp, rotated = svc.refresh(raw)
+    response.set_cookie("mom_refresh", rotated, httponly=True, secure=settings.env == "prod",
+                        samesite="strict", path="/api/auth", max_age=settings.refresh_token_days * 86400)
     return TokenResponse(access_token=token, expires_at=exp)
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request, response: Response, svc: AuthService = Depends(get_auth_service),
+           settings: Settings = Depends(get_settings)) -> Response:
+    svc.revoke_refresh(request.cookies.get("mom_refresh"))
+    response.delete_cookie("mom_refresh", path="/api/auth", httponly=True,
+                           secure=settings.env == "prod", samesite="strict")
+    response.status_code = 204
+    return response
 # for production:
 # 1. Refesh token rotation
 # 2. Token-family reuse detection

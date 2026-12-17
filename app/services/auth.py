@@ -2,15 +2,19 @@
 """Registration, login and user administration. Everything is tenant-scoped."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+import hashlib
+import secrets
+import uuid
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core import metrics
 from app.core.config import Settings
 from app.core.errors import Conflict, Forbidden, NotFound, Unauthorized
 from app.core.security import create_access_token, hash_password, verify_password
-from app.db.models import Tenant, User
+from app.db.models import RefreshToken, Tenant, User
 from app.db.repositories import TenantRepository, UserRepository
 from app.services.audit import AuditService
 
@@ -95,7 +99,7 @@ class AuthService:
         # Return the newly created user.
 
     # checks credentials, records loginf activity and generates an access token
-    def login(self, *, email: str, password: str, ip: str | None) -> tuple[User, str, int]:
+    def login(self, *, email: str, password: str, ip: str | None) -> tuple[User, str, int, str]:
         # Authenticate a user and return the user, access token and expiry.
 
         user = self.users.get_by_email(email.lower())
@@ -150,21 +154,84 @@ class AuthService:
         # Generate an access token containing user, tenant and role information.
         # exp represents the token expiration value returned by this function.
 
-        return user, token, exp
+        refresh = self._new_refresh(user, uuid.uuid4().hex)
+        self.s.commit()
+        return user, token, exp, refresh
         # Return the authenticated user, access token and expiration.
 
     # generates another access token for a supplied user
-    def refresh(self, user: User) -> tuple[str, int]:
-        # Generate a new access token for the supplied user.
+    def _new_refresh(self, user: User, family_id: str) -> str:
+        raw = secrets.token_urlsafe(48)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        now = datetime.now(UTC)
+        self.s.add(RefreshToken(token_hash=digest, family_id=family_id, user_id=user.id,
+            created_at=now, expires_at=now + timedelta(days=self.cfg.refresh_token_days),
+            password_hash_at_issue=user.password_hash))
+        self.s.flush()
+        return raw
 
-        return create_access_token(
-            self.cfg,
-            user_id=user.id,
-            tenant_id=user.tenant_id,
-            role=user.role
-        )
-        # Return the new token and its expiration.
-        # This method does not commit or write an audit record.
+    def issue_refresh(self, user: User) -> str:
+        raw = self._new_refresh(user, uuid.uuid4().hex)
+        self.s.commit()
+        return raw
+
+    def refresh(self, raw: str) -> tuple[str, int, str]:
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        # PostgreSQL row locking serializes refresh attempts for this token.
+        # SQLite ignores FOR UPDATE, so the conditional UPDATE below remains
+        # the cross-database single-consumer guard.
+        row = self.s.query(RefreshToken).filter(RefreshToken.token_hash == digest).with_for_update().one_or_none()
+        now = datetime.now(UTC)
+        if row is None:
+            raise Unauthorized("Invalid refresh token")
+        if row.consumed_at is not None:
+            self.s.execute(update(RefreshToken).where(RefreshToken.family_id == row.family_id,
+                RefreshToken.revoked_at.is_(None)).values(revoked_at=now))
+            self.s.commit()
+            raise Unauthorized("Refresh token reuse detected; sign in again")
+        if row.revoked_at is not None or row.expires_at <= now:
+            raise Unauthorized("Invalid or expired refresh token")
+        user = self.s.get(User, row.user_id)
+        if user is None or not user.is_active or user.password_hash != row.password_hash_at_issue:
+            self.s.execute(update(RefreshToken).where(RefreshToken.family_id == row.family_id,
+                RefreshToken.revoked_at.is_(None)).values(revoked_at=now))
+            self.s.commit()
+            raise Unauthorized("Invalid or expired refresh token")
+        next_raw = secrets.token_urlsafe(48)
+        next_hash = hashlib.sha256(next_raw.encode()).hexdigest()
+        changed = self.s.execute(update(RefreshToken).where(RefreshToken.token_hash == digest,
+            RefreshToken.consumed_at.is_(None), RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now).values(consumed_at=now, replaced_by_hash=next_hash)).rowcount
+        if not changed:
+            self.s.rollback()
+            # The winning transaction may have committed while this request
+            # waited on the compare-and-set. Re-read in a fresh transaction;
+            # if it was consumed, apply the replay policy to the whole family.
+            winner = self.s.get(RefreshToken, digest)
+            if winner is not None and winner.consumed_at is not None:
+                self.s.execute(update(RefreshToken).where(
+                    RefreshToken.family_id == winner.family_id,
+                    RefreshToken.revoked_at.is_(None),
+                ).values(revoked_at=datetime.now(UTC)))
+                self.s.commit()
+            raise Unauthorized("Invalid or expired refresh token")
+        self.s.add(RefreshToken(token_hash=next_hash, family_id=row.family_id, user_id=user.id,
+            created_at=now, expires_at=now + timedelta(days=self.cfg.refresh_token_days),
+            password_hash_at_issue=user.password_hash))
+        access, exp = create_access_token(self.cfg, user_id=user.id, tenant_id=user.tenant_id, role=user.role)
+        self.s.commit()
+        return access, exp, next_raw
+
+    def revoke_refresh(self, raw: str | None) -> None:
+        if not raw:
+            return
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        row = self.s.get(RefreshToken, digest)
+        if row is not None:
+            now = datetime.now(UTC)
+            self.s.execute(update(RefreshToken).where(RefreshToken.family_id == row.family_id,
+                RefreshToken.revoked_at.is_(None)).values(revoked_at=now))
+            self.s.commit()
 
     # ---- admin operations (caller must already be an admin of `admin.tenant_id`)
 

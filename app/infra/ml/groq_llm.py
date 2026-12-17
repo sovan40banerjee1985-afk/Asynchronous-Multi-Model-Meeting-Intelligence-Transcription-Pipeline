@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import math
+import logging
 import random
+import re
 import time
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 from app.domain.errors import JobError, PermanentJobError, TransientJobError
+
+log = logging.getLogger(__name__)
 
 
 _MAX_PROVIDER_ATTEMPTS = 3
@@ -105,6 +109,25 @@ class GroqLlm:
                 return result
             except Exception as exc:
                 retry_status, permanent_status, timeout, network = self._classify_error(exc)
+                category = self._error_category(
+                    retry_status, permanent_status, timeout, network
+                )
+                log.error(
+                    "Groq request failed",
+                    extra={
+                        "provider": "groq",
+                        "model": self.model,
+                        "retry_attempt": attempt + 1,
+                        "exception_class": type(exc).__name__,
+                        "http_status": retry_status or permanent_status,
+                        "provider_error_code": self._safe_error_code(exc),
+                        "provider_error_message": self._safe_error_message(
+                            retry_status or permanent_status, category
+                        ),
+                        "provider_request_id": self._request_id(exc),
+                        "error_category": category,
+                    },
+                )
                 if permanent_status is not None:
                     raise PermanentJobError(
                         f"Groq rejected the request (HTTP {permanent_status})"
@@ -150,10 +173,61 @@ class GroqLlm:
             "reasoning_effort": "low",
         }
 
-        if stream:
-            params["stream_options"] = {"include_usage": True}
-
         return params
+
+    @staticmethod
+    def _error_category(
+        retry_status: int | None,
+        permanent_status: int | None,
+        timeout: bool,
+        network: bool,
+    ) -> str:
+        if permanent_status in (401, 403):
+            return "authentication"
+        if permanent_status is not None:
+            return "invalid_request"
+        if retry_status == 429:
+            return "rate_limit"
+        if retry_status is not None:
+            return "provider_server_error"
+        if timeout:
+            return "timeout"
+        if network:
+            return "connection_failure"
+        return "unknown"
+
+    @staticmethod
+    def _safe_error_code(exc: Exception) -> str | None:
+        body = getattr(exc, "body", None)
+        if not isinstance(body, dict):
+            response = getattr(exc, "response", None)
+            body = getattr(response, "json_data", None)
+        if isinstance(body, dict):
+            error = body.get("error", body)
+            value = error.get("code") if isinstance(error, dict) else None
+        else:
+            value = getattr(exc, "code", None)
+        if isinstance(value, (str, int)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", str(value)):
+            return str(value)
+        return None
+
+    @staticmethod
+    def _safe_error_message(status: int | None, category: str) -> str:
+        # Do not log provider-supplied prose: it can echo request content.
+        if status is not None:
+            return f"Groq request failed ({category}, HTTP {status})"
+        return f"Groq request failed ({category})"
+
+    @staticmethod
+    def _request_id(exc: Exception) -> str | None:
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            return None
+        value = headers.get("x-request-id") or headers.get("x-groq-request-id")
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+            return value
+        return None
 
     @staticmethod
     def _retry_delay(exc: Exception, attempt: int, status: int | None) -> float:

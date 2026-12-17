@@ -151,7 +151,7 @@ def test_generation_streams_existing_messages_and_reports_completion_usage():
     assert call["messages"] == messages
     assert call["max_completion_tokens"] == 700
     assert call["stream"] is True
-    assert call["stream_options"] == {"include_usage": True}
+    assert "stream_options" not in call
     assert call["reasoning_effort"] == "low"
     assert "response_format" not in call
     assert updates == [0, 0, 19]
@@ -268,6 +268,33 @@ def test_connection_failure_is_retried_with_bounded_attempts(monkeypatch):
 
     assert len(client.chat.completions.calls) == 3
     assert delays == [0.5, 1.0]
+
+
+def test_failure_logs_safe_structured_diagnostics_without_provider_body(caplog, monkeypatch):
+    error = RuntimeError("transcript text and bearer secret must not be logged")
+    error.status_code = 429
+    error.body = {"error": {"code": "rate_limit_exceeded", "message": "private request text"}}
+    error.response = SimpleNamespace(headers={"x-request-id": "req_123"})
+    client = FakeClient(errors=[error, error, error])
+    monkeypatch.setattr("app.infra.ml.groq_llm.time.sleep", lambda _: None)
+
+    with caplog.at_level("ERROR", logger="app.infra.ml.groq_llm"):
+        with pytest.raises(TransientJobError):
+            make_llm(client).generate([], max_new_tokens=10)
+
+    records = [record for record in caplog.records if record.message == "Groq request failed"]
+    assert len(records) == 3
+    assert records[-1].provider == "groq"
+    assert records[-1].model == "openai/gpt-oss-20b"
+    assert records[-1].retry_attempt == 3
+    assert records[-1].exception_class == "RuntimeError"
+    assert records[-1].http_status == 429
+    assert records[-1].provider_error_code == "rate_limit_exceeded"
+    assert records[-1].provider_request_id == "req_123"
+    assert records[-1].error_category == "rate_limit"
+    assert "transcript text" not in caplog.text
+    assert "private request text" not in caplog.text
+    assert "bearer secret" not in caplog.text
 
 
 def test_empty_or_malformed_output_is_returned_for_minutes_writer_validation():

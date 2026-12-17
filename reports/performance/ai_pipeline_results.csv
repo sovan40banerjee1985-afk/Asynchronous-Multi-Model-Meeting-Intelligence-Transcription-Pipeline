@@ -1,0 +1,2 @@
+job_id,outcome,recording,upload_to_completion_seconds,transcription_seconds,transcription_rtf,llm_generation_seconds,total_job_processing_seconds,status
+,not_run,none found,,,,,pending: no suitable consented sample recording available

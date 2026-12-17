@@ -1,0 +1,7 @@
+FROM mom-worker:latest AS worker
+
+# Carry forward the installed worker environment unchanged while refreshing
+# application code from the workspace. Keep the Groq SDK-compatible adapter
+# explicitly present in the final image.
+COPY --chown=mom:mom app/ /srv/app/
+COPY --chown=mom:mom app/infra/ml/groq_llm.py /srv/app/infra/ml/groq_llm.py
